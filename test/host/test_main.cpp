@@ -683,7 +683,7 @@ void testLcdDashboardStatus() noexcept {
     EXPECT_EQ(Status::watchdog_reset, LcdDashboard::withNvramFault(Status::watchdog_reset, true));
     LcdDashboard::NoticeSnapshot notice{};
     notice.active = true;
-    std::strcpy(notice.text.data(), "NOTICE");
+    std::memcpy(notice.text.data(), "NOTICE", sizeof("NOTICE"));
     lines = LcdDashboard::render(channels, Status::nvram_fault, 90'061, network, mqtt,
                                  LcdDashboard::InformationPage::uptime, notice);
     EXPECT_LINE("DS1307: BLAD NVRAM", lines[3]);
@@ -1178,7 +1178,7 @@ void testPersistentSettingsRejectsMalformedAndOversizedData() noexcept {
 void testLocalControlMappingAndParsing() noexcept {
     local_control::Config config{};
     EXPECT_TRUE(local_control::valid(config));
-    EXPECT_EQ(1U, config.button_masks[0]);
+    EXPECT_EQ(3U, config.button_masks[0]);
     EXPECT_EQ(2U, config.button_masks[1]);
     EXPECT_EQ(0U, config.off_delay_seconds[0]);
     for (const auto mask : local_control::kButtonMasks) {

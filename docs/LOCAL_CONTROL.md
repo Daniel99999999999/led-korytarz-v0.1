@@ -6,12 +6,15 @@ MQTT Device Discovery dodaje siedem encji kategorii `config` do istniejącego ur
 
 | Encja | Wartości | Domyślnie |
 | --- | --- | --- |
-| KEY1–KEY5 — przypisanie | Wyłączony, kanał 1–5, kanały 1+2, wszystkie | KEYn -> kanał n |
+| KEY1–KEY5 — przypisanie | Wyłączony, kanał 1–5, kanały 1+2, wszystkie | KEY1 -> kanały 1+2; KEY2–5 -> kanał n |
 | PIR1 — czas wyłączenia | 0–3600 s | 0 (automatyka wyłączona) |
 | PIR2 — czas wyłączenia | 0–3600 s | 0 (automatyka wyłączona) |
 
 Opcje MQTT są zapisane w ASCII (`Wylaczony`, `Kanal 1`, `Kanaly 1+2`, `Wszystkie`).
 Konfiguracja dla korytarza L: KEY1 = `Kanaly 1+2`, KEY2 = `Wylaczony`.
+Nowa wartosc fabryczna KEY1 dotyczy tylko braku poprawnego rekordu DS1307.
+Istniejacy rekord zachowuje dotychczasowa maske; zmien ja w encji HA,
+jesli KEY1 ma sterowac kanalami 1+2 takze na juz skonfigurowanym sterowniku.
 PIR1 zawsze obsługuje kanał 1, PIR2 kanał 2. Ich mapowanie nie zależy od przypisania KEY.
 Po aktualizacji dotychczasowy układ działa jak wcześniej, dopóki użytkownik nie zmieni ustawień.
 

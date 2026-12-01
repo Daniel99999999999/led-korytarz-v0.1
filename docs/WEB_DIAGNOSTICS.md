@@ -1,5 +1,9 @@
 # Panel diagnostyczny HTTPS
 
+Od konfiguracji opisanej w [OTA_RAM_BEZ_HTTPS.md](OTA_RAM_BEZ_HTTPS.md)
+panel jest domyslnie wylaczony przy kompilacji. Ponizsza instrukcja dotyczy
+wylacznie obrazu z `CONFIG_LED_CONTROLLER_WEB_DIAGNOSTICS=y`.
+
 Firmware od v0.10.2 udostepnia `https://sterownik-led.local/` i `https://<IPv4 ESP32>/`.
 Adres IP odczytaj z `wifi status` lub z listy klientow routera. LCD nie jest wymagany.
 Windows moze nie rozwiazywac nazwy `.local`; wtedy uzyj IP.

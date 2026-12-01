@@ -61,8 +61,10 @@ class SettingsService final {
     void requestReload() noexcept;
     esp_err_t requestClear() noexcept;
     esp_err_t setInaCurrentCorrectionPpm(std::int32_t correction_ppm) noexcept;
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     esp_err_t setWebPassword(const char* password) noexcept;
     esp_err_t readWebCredential(persistent_settings::WebCredential& output) const noexcept;
+#endif
 
     [[nodiscard]] bool isInitialized() const noexcept;
     [[nodiscard]] bool isBusAttached() const noexcept;

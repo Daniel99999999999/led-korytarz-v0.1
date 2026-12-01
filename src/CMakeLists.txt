@@ -70,16 +70,23 @@ if(CONFIG_LED_CONTROLLER_AT24C08)
         "PersistentSettings.cpp"
         "DeviceKeyProvider.cpp"
         "SettingsService.cpp"
-        "WebPassword.cpp"
-        "WebDiagnosticsService.cpp"
-        "DeviceTlsIdentity.cpp"
     )
     list(APPEND component_private_requires
         esp_timer
         efuse
         mbedtls
-        esp_https_server
         espressif__cjson
+    )
+endif()
+
+if(CONFIG_LED_CONTROLLER_WEB_DIAGNOSTICS)
+    list(APPEND component_sources
+        "WebPassword.cpp"
+        "WebDiagnosticsService.cpp"
+        "DeviceTlsIdentity.cpp"
+    )
+    list(APPEND component_private_requires
+        esp_https_server
         espressif__mdns
     )
 endif()

@@ -37,7 +37,8 @@ class OtaService final {
         std::uint8_t progress_percent{0};
         esp_err_t last_error{ESP_OK};
         std::array<char, 24> stage{};
-        std::uint32_t free_heap{0}, largest_block{0};
+        std::uint32_t free_heap{0}, largest_block{0}, minimum_free_heap{0};
+        std::uint32_t failure_free_heap{0}, failure_largest_block{0};
         int http_status{0}, tls_error{0};
         std::uint32_t auto_checks{0}, auto_last_check_s{0}, auto_next_check_s{0};
         esp_err_t auto_error{ESP_OK};
@@ -93,6 +94,7 @@ class OtaService final {
                       const char* candidate_version = nullptr) noexcept;
     void publishCurrentStatus() noexcept;
     void recordStage(const char* stage) noexcept;
+    void recordFailureMemory() noexcept;
     static esp_err_t downloadEvent(esp_http_client_event_t* event) noexcept;
 
     mutable StaticSemaphore_t mutex_storage_{};

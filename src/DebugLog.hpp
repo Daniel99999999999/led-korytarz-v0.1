@@ -1,6 +1,9 @@
 #pragma once
 #include "DebugBuffer.hpp"
+#include "FeatureConfig.hpp"
+#if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 #include "WebLogBuffer.hpp"
+#endif
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -19,7 +22,9 @@ class DebugLog final {
     bool setEnabled(bool enabled) noexcept;
     bool status(Status& output) noexcept;
     bool pop(DebugBuffer::Message& output) noexcept;
+#if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     bool nextWebEntry(std::uint32_t after, WebLogBuffer::Entry& output, bool& gap) noexcept;
+#endif
     void setUartEnabled(bool enabled) noexcept;
     bool uartEnabled() const noexcept;
     void noteTransportDrop() noexcept;
@@ -31,7 +36,9 @@ class DebugLog final {
     static int output(const char* format, va_list args);
     int capture(const char* format, va_list args) noexcept;
     DebugBuffer buffer_{};
+#if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     WebLogBuffer web_buffer_{};
+#endif
     std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
     std::atomic<bool> capture_enabled_{false};
     std::atomic<bool> uart_enabled_{true};

@@ -14,7 +14,7 @@
 #include "SettingsService.hpp"
 #endif
 #include "WifiService.hpp"
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 #include "WebDiagnosticsService.hpp"
 #endif
 #include "esp_app_desc.h"
@@ -28,7 +28,7 @@
 
 namespace {
 constexpr char kTag[] = "main";
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 constexpr std::uint32_t kWebStartupStackSize = 16U * 1024U;
 
 void webStartupTask(void* context) {
@@ -64,11 +64,14 @@ extern "C" void app_main() {
     static MqttService mqtt_service(controller, ota_service, wifi_service);
 #if LED_CONTROLLER_AT24C08_ENABLED
     static SettingsService settings_service(wifi_service, mqtt_service);
-    static ServiceConsole service_console(wifi_service, mqtt_service, controller, settings_service);
+    static ServiceConsole service_console(wifi_service, mqtt_service, controller, ota_service,
+                                          settings_service);
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     static WebDiagnosticsService web_diagnostics(wifi_service, mqtt_service, ota_service,
                                                  controller, settings_service);
+#endif
 #else
-    static ServiceConsole service_console(wifi_service, mqtt_service, controller);
+    static ServiceConsole service_console(wifi_service, mqtt_service, controller, ota_service);
 #endif
 #if LED_CONTROLLER_IR_NEC_ENABLED
     static IrReceiverService ir_receiver_service(controller);
@@ -162,7 +165,7 @@ extern "C" void app_main() {
     if (console_result != ESP_OK)
         ESP_LOGE(kTag, "Konsola serwisowa niedostepna: %s", esp_err_to_name(console_result));
 
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (wifi_prepare_result == ESP_OK && settings_prepare_result == ESP_OK &&
         xTaskCreate(webStartupTask, "web_start", kWebStartupStackSize, &web_diagnostics, 2,
                     nullptr) != pdPASS) {

@@ -11,11 +11,12 @@
 #include <cstddef>
 
 class LedController;
+class OtaService;
 
 class ServiceConsole final {
   public:
     ServiceConsole(WifiService& wifi_service, MqttService& mqtt_service,
-                   LedController& led_controller
+                   LedController& led_controller, OtaService& ota_service
 #if LED_CONTROLLER_AT24C08_ENABLED
                    ,
                    SettingsService& settings_service
@@ -29,6 +30,7 @@ class ServiceConsole final {
     static int commandEntry(void* context, int argc, char** argv) noexcept;
     static int mqttCommandEntry(void* context, int argc, char** argv) noexcept;
     static int logsCommandEntry(void* context, int argc, char** argv) noexcept;
+    static int diagCommandEntry(void* context, int argc, char** argv) noexcept;
 #if LED_CONTROLLER_AT24C08_ENABLED
     static int settingsCommandEntry(void* context, int argc, char** argv) noexcept;
 #endif
@@ -40,10 +42,17 @@ class ServiceConsole final {
 #endif
     int handleCommand(int argc, char** argv) noexcept;
     int handleMqttCommand(int argc, char** argv) noexcept;
+    int handleDiagCommand(int argc, char** argv) noexcept;
+    void printDiagStatus() const noexcept;
+    void printDiagOta() const noexcept;
+    void printDiagHardware() const noexcept;
+    static void printDiagStacks() noexcept;
 #if LED_CONTROLLER_AT24C08_ENABLED
     int handleSettingsCommand(int argc, char** argv) noexcept;
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     bool mustChangeWebPassword() const noexcept;
     static int printPasswordChangeRequired() noexcept;
+#endif
     void printSettingsStatus() const noexcept;
     static void printSettingsHelp() noexcept;
 #endif
@@ -75,6 +84,7 @@ class ServiceConsole final {
     WifiService& wifi_service_;
     MqttService& mqtt_service_;
     LedController& led_controller_;
+    OtaService& ota_service_;
 #if LED_CONTROLLER_AT24C08_ENABLED
     SettingsService& settings_service_;
 #endif

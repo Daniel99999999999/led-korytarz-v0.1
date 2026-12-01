@@ -102,7 +102,7 @@ bool parseManifest(const char* json, std::size_t length, Manifest& output) noexc
             stringIs(root, "filename", "firmware.bin") && cJSON_IsString(hash) &&
             std::strlen(hash->valuestring) == 64;
     if (valid) {
-        std::strcpy(result.version.data(), ver->valuestring);
+        std::memcpy(result.version.data(), ver->valuestring, std::strlen(ver->valuestring) + 1U);
         result.size = static_cast<std::uint32_t>(size->valueint);
         for (unsigned i = 0; i < 32; ++i) {
             const int high = hex(hash->valuestring[i * 2]), low = hex(hash->valuestring[i * 2 + 1]);

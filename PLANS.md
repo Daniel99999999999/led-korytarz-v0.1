@@ -1,5 +1,19 @@
 # Execution Plans
 
+## 2026-12-01 - odciazenie RAM przed OTA
+
+- [x] Wylaczyc panel HTTPS i jego bufory na etapie kompilacji, zachowujac OTA i format EEPROM.
+- [x] Przeniesc status OTA, pamieci i sprzetu do konsoli VT100 oraz potrzebne pola do MQTT/HA.
+- [x] Zmierzyc roznice rozmiaru RAM obrazu, uruchomic check.sh i opisac HIL.
+- [x] Ustawic domyslnie KEY1 na kanaly 1+2 bez nadpisywania istniejacego rekordu DS1307.
+- [ ] HIL: zmierzyc rzeczywisty wolny heap, blok i minimum przed oraz w trakcie OTA.
+
+Bez zgody uzytkownika nie publikowac obrazu ani nie wykonywac OTA.
+Porownanie buildow tego samego kodu: HTTPS ON 122760 B, OFF 96632 B
+statycznego RAM; roznica 26128 B. Check.sh: build i CTest 2/2 PASS.
+Finalny build po optymalizacji logowania: HTTPS OFF 96636 B RAM.
+Szczegoly i instrukcja HIL: [OTA_RAM_BEZ_HTTPS.md](docs/OTA_RAM_BEZ_HTTPS.md).
+
 ## 2026-11-23 - rozszerzenie 0.10.7: rotacja alarmow LCD
 
 - [x] Model maski i rotacji alarmow co 3 s, staly bufor, bez alokacji.

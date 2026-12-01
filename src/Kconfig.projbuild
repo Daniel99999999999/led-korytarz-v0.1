@@ -9,6 +9,15 @@ config LED_CONTROLLER_AT24C08
         Wlacza sterownik AT24C08N, format dwoch slotow i AES-256-GCM.
         Pozostaw wylaczone, dopoki EEPROM nie jest zamontowany na PCB.
 
+config LED_CONTROLLER_WEB_DIAGNOSTICS
+    bool "Panel diagnostyczny HTTPS"
+    depends on LED_CONTROLLER_AT24C08
+    default n
+    select ESP_HTTPS_SERVER_ENABLE
+    help
+        Wlacza panel HTTPS, mDNS i bufor logow WWW. Wylacz dla maksymalnej
+        ilosci wolnej pamieci podczas OTA. Nie wylacza pobierania OTA HTTPS.
+
 config LED_CONTROLLER_IR_NEC
     bool "Odbiornik pilota NEC Extended na GPIO36"
     default n

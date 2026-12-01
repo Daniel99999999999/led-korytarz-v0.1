@@ -173,6 +173,8 @@ esp_err_t OtaService::beginLocalUpdate() noexcept {
         MutexGuard lock(mutex_);
         status_.http_status = 0;
         status_.tls_error = 0;
+        status_.failure_free_heap = 0;
+        status_.failure_largest_block = 0;
     }
     recordStage("local_upload");
     updateStatus(State::downloading, 0, ESP_OK);
@@ -312,13 +314,34 @@ void OtaService::recordStage(const char* stage) noexcept {
     copyText(status_.stage.data(), status_.stage.size(), stage);
     status_.free_heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     status_.largest_block = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    status_.minimum_free_heap =
+        heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     ESP_LOGI(kTag, "OTA stage=%s heap=%lu largest=%lu", stage,
              static_cast<unsigned long>(status_.free_heap),
              static_cast<unsigned long>(status_.largest_block));
 }
 
+void OtaService::recordFailureMemory() noexcept {
+    const auto free_heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const auto largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    MutexGuard lock(mutex_);
+    if (lock.locked()) {
+        status_.failure_free_heap = free_heap;
+        status_.failure_largest_block = largest;
+        status_.minimum_free_heap =
+            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+}
+
 esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::ota, kTaskStackSize);
+    {
+        MutexGuard lock(mutex_);
+        if (lock.locked()) {
+            status_.failure_free_heap = 0;
+            status_.failure_largest_block = 0;
+        }
+    }
     updateStatus(State::downloading, 0U, ESP_OK);
 
     esp_http_client_config_t http_config{};
@@ -351,6 +374,7 @@ esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     recordStage("image_header");
     result = esp_https_ota_get_img_desc(ota_handle, &candidate);
     if (result != ESP_OK) {
+        recordFailureMemory();
         static_cast<void>(esp_https_ota_abort(ota_handle));
         return result;
     }
@@ -360,17 +384,20 @@ esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     if (std::strncmp(candidate.project_name, current->project_name,
                      sizeof(candidate.project_name)) != 0) {
         ESP_LOGE(kTag, "Obraz ma inny projekt: %.32s", candidate.project_name);
+        recordFailureMemory();
         static_cast<void>(esp_https_ota_abort(ota_handle));
         return ESP_ERR_INVALID_RESPONSE;
     }
     if (std::strncmp(candidate.version, current->version, sizeof(candidate.version)) == 0) {
         ESP_LOGW(kTag, "Odrzucono ponowna instalacje tej samej wersji %.32s", candidate.version);
+        recordFailureMemory();
         static_cast<void>(esp_https_ota_abort(ota_handle));
         return ESP_ERR_INVALID_VERSION;
     }
 
     if (request.automatic && std::strncmp(candidate.version, request.manifest.version.data(),
                                           sizeof(candidate.version)) != 0) {
+        recordFailureMemory();
         static_cast<void>(esp_https_ota_abort(ota_handle));
         return ESP_ERR_INVALID_VERSION;
     }
@@ -397,10 +424,12 @@ esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     } while (result == ESP_ERR_HTTPS_OTA_IN_PROGRESS);
 
     if (result != ESP_OK) {
+        recordFailureMemory();
         static_cast<void>(esp_https_ota_abort(ota_handle));
         return result;
     }
     if (!esp_https_ota_is_complete_data_received(ota_handle)) {
+        recordFailureMemory();
         static_cast<void>(esp_https_ota_abort(ota_handle));
         return ESP_ERR_INVALID_SIZE;
     }
@@ -409,6 +438,7 @@ esp_err_t OtaService::performUpdate(const Request& request) noexcept {
         recordStage("sha256");
         result = verifyAutomaticImage(request, esp_https_ota_get_image_len_read(ota_handle));
         if (result != ESP_OK) {
+            recordFailureMemory();
             static_cast<void>(esp_https_ota_abort(ota_handle));
             return result;
         }
@@ -448,10 +478,17 @@ void OtaService::updateStatus(const State state, const std::uint8_t progress_per
             status_.free_heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             status_.largest_block =
                 heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            ESP_LOGE(kTag, "OTA failed stage=%s error=%s heap=%lu largest=%lu",
+            status_.minimum_free_heap =
+                heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            ESP_LOGE(kTag,
+                     "OTA failed stage=%s error=%s heap=%lu largest=%lu min=%lu "
+                     "before_abort=%lu/%lu",
                      status_.stage.data(), esp_err_to_name(error),
                      static_cast<unsigned long>(status_.free_heap),
-                     static_cast<unsigned long>(status_.largest_block));
+                     static_cast<unsigned long>(status_.largest_block),
+                     static_cast<unsigned long>(status_.minimum_free_heap),
+                     static_cast<unsigned long>(status_.failure_free_heap),
+                     static_cast<unsigned long>(status_.failure_largest_block));
         }
         if (candidate_version != nullptr) {
             copyText(status_.candidate_version.data(), status_.candidate_version.size(),
@@ -626,12 +663,15 @@ void OtaService::checkAutomaticUpdate() noexcept {
     bool expected = false;
     if (!request_in_flight_.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
         return;
+    recordStage("manifest");
     {
         MutexGuard lock(mutex_);
         status_.auto_checking = true;
         status_.auto_last_check_s = static_cast<std::uint32_t>(now);
         ++status_.auto_checks;
+        ++status_.revision;
     }
+    publishCurrentStatus();
     ESP_LOGI(kTag, "Auto OTA: sprawdzanie stabilnego wydania GitHub");
     Request request{};
     request.automatic = true;

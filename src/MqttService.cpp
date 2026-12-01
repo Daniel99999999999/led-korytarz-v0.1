@@ -1234,16 +1234,26 @@ bool MqttService::publishOtaStatus() noexcept {
         return false;
     }
 
-    std::array<char, 384> payload{};
+    std::array<char, 640> payload{};
     const int written = std::snprintf(
         payload.data(), payload.size(),
         "{\"state\":\"%s\",\"version\":\"%s\",\"candidate\":\"%s\","
         "\"progress\":%u,\"error\":\"%s\",\"stage\":\"%s\",\"free_heap\":%lu,\"largest_block\":%"
-        "lu,\"http_status\":%d,\"tls_error\":%d}",
+        "lu,\"min_free_heap\":%lu,\"failure_free_heap\":%lu,"
+        "\"failure_largest_block\":%lu,\"http_status\":%d,\"tls_error\":%d,"
+        "\"auto_checks\":%lu,\"auto_last_check_s\":%lu,\"auto_next_check_s\":%lu,"
+        "\"auto_checking\":%s,\"auto_error\":\"%s\"}",
         OtaService::stateName(ota.state), ota.current_version.data(), ota.candidate_version.data(),
         static_cast<unsigned>(ota.progress_percent), esp_err_to_name(ota.last_error),
         ota.stage.data(), static_cast<unsigned long>(ota.free_heap),
-        static_cast<unsigned long>(ota.largest_block), ota.http_status, ota.tls_error);
+        static_cast<unsigned long>(ota.largest_block),
+        static_cast<unsigned long>(ota.minimum_free_heap),
+        static_cast<unsigned long>(ota.failure_free_heap),
+        static_cast<unsigned long>(ota.failure_largest_block), ota.http_status, ota.tls_error,
+        static_cast<unsigned long>(ota.auto_checks),
+        static_cast<unsigned long>(ota.auto_last_check_s),
+        static_cast<unsigned long>(ota.auto_next_check_s), ota.auto_checking ? "true" : "false",
+        esp_err_to_name(ota.auto_error));
     if ((written < 0) || (static_cast<std::size_t>(written) >= payload.size())) {
         return false;
     }

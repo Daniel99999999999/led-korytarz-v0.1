@@ -50,6 +50,7 @@ bool DebugLog::pop(DebugBuffer::Message& value) noexcept {
     busy_.clear(std::memory_order_release);
     return available;
 }
+#if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 bool DebugLog::nextWebEntry(const std::uint32_t after, WebLogBuffer::Entry& output,
                             bool& gap) noexcept {
     if (busy_.test_and_set(std::memory_order_acquire))
@@ -58,6 +59,7 @@ bool DebugLog::nextWebEntry(const std::uint32_t after, WebLogBuffer::Entry& outp
     busy_.clear(std::memory_order_release);
     return available;
 }
+#endif
 void DebugLog::setUartEnabled(const bool enabled) noexcept {
     uart_enabled_.store(enabled, std::memory_order_release);
 }
@@ -81,7 +83,13 @@ int DebugLog::output(const char* format, va_list args) {
         va_end(uart_args);
     }
     // ESP_LOG is not an ISR API. Do not add formatting/queue work to such a call.
-    if (!xPortInIsrContext()) {
+    const bool capture_requested =
+#if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
+        true;
+#else
+        logger.capture_enabled_.load(std::memory_order_acquire);
+#endif
+    if (!xPortInIsrContext() && capture_requested) {
         va_list copy;
         va_copy(copy, args);
         const int captured = logger.capture(format, copy);
@@ -121,7 +129,9 @@ int DebugLog::capture(const char* format, va_list args) noexcept {
         noteTransportDrop();
         return written;
     }
+#if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     web_buffer_.push(text.data());
+#endif
     if (capture_enabled_.load(std::memory_order_acquire) &&
         xTaskGetCurrentTaskHandle() != publisher_.load(std::memory_order_relaxed)) {
         if (static_cast<std::size_t>(written) >= text.size()) {

@@ -12,8 +12,12 @@
 #include "TemperatureTelemetry.hpp"
 #endif
 #include "LedController.hpp"
+#include "OtaService.hpp"
 #include "driver/uart.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "sdkconfig.h"
 
 #include <array>
@@ -32,7 +36,11 @@ static_assert(CONFIG_ESP_CONSOLE_UART_NUM == 0, "Konsola serwisowa wymaga UART0"
 constexpr char kWifiCommandHelp[] = "Konfiguracja Wi-Fi z szyfrowanym zapisem w AT24C08N";
 constexpr char kMqttCommandHelp[] = "Konfiguracja MQTT z szyfrowanym zapisem w AT24C08N";
 constexpr char kSettingsCommandHelp[] = "Szyfrowane ustawienia w opcjonalnym AT24C08N";
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 constexpr char kSettingsCommandHint[] = "<help|status|save|reload|clear|ina-cal|web-password>";
+#else
+constexpr char kSettingsCommandHint[] = "<help|status|save|reload|clear|ina-cal>";
+#endif
 #else
 constexpr char kWifiCommandHelp[] = "Konfiguracja testowego Wi-Fi przechowywana tylko w RAM";
 constexpr char kMqttCommandHelp[] = "Konfiguracja testowego MQTT przechowywana tylko w RAM";
@@ -41,8 +49,10 @@ constexpr char kWifiCommandHint[] =
     "<help|scan|ssid|password|mode|static|dns|apply|status|disconnect|clear>";
 constexpr char kMqttCommandHint[] =
     "<help|uri|username|password|topic|discovery|apply|status|disconnect|clear>";
-constexpr char kLogsCommandHelp[] = "Logi ESP_LOG na UART (bufory WWW/MQTT pozostaja aktywne)";
+constexpr char kLogsCommandHelp[] = "Logi ESP_LOG na UART (diagnostyka MQTT pozostaje aktywna)";
 constexpr char kLogsCommandHint[] = "<status|on|off>";
+constexpr char kDiagCommandHelp[] = "Diagnostyka VT100: siec, OTA, I2C/LCD, stos i pamiec";
+constexpr char kDiagCommandHint[] = "<status|ota|hardware|stacks|all>";
 #if LED_CONTROLLER_INA228_ENABLED
 constexpr char kIna228CommandHelp[] = "Diagnostyka opcjonalnego monitora energii INA228";
 constexpr char kIna228CommandHint[] = "<help|status>";
@@ -104,13 +114,14 @@ void printRom(const std::uint64_t rom_id) noexcept {
 } // namespace
 
 ServiceConsole::ServiceConsole(WifiService& wifi_service, MqttService& mqtt_service,
-                               LedController& led_controller
+                               LedController& led_controller, OtaService& ota_service
 #if LED_CONTROLLER_AT24C08_ENABLED
                                ,
                                SettingsService& settings_service
 #endif
                                ) noexcept
-    : wifi_service_(wifi_service), mqtt_service_(mqtt_service), led_controller_(led_controller)
+    : wifi_service_(wifi_service), mqtt_service_(mqtt_service), led_controller_(led_controller),
+      ota_service_(ota_service)
 #if LED_CONTROLLER_AT24C08_ENABLED
       ,
       settings_service_(settings_service)
@@ -178,6 +189,17 @@ esp_err_t ServiceConsole::initialize() noexcept {
         return result;
     }
 
+    esp_console_cmd_t diag_command{};
+    diag_command.command = "diag";
+    diag_command.help = kDiagCommandHelp;
+    diag_command.hint = kDiagCommandHint;
+    diag_command.func_w_context = diagCommandEntry;
+    diag_command.context = this;
+    result = esp_console_cmd_register(&diag_command);
+    if (result != ESP_OK) {
+        return result;
+    }
+
 #if LED_CONTROLLER_AT24C08_ENABLED
     esp_console_cmd_t settings_command{};
     settings_command.command = "settings";
@@ -230,7 +252,8 @@ esp_err_t ServiceConsole::start() noexcept {
     const esp_err_t result = esp_console_start_repl(repl_);
     if (result == ESP_OK) {
         started_ = true;
-        std::printf("Konsola serwisowa gotowa. Wpisz: wifi help, mqtt help, logs status");
+        std::printf(
+            "Konsola serwisowa gotowa. Wpisz: wifi help, mqtt help, logs status, diag status");
 #if LED_CONTROLLER_AT24C08_ENABLED
         std::printf(", settings help");
 #endif
@@ -241,7 +264,7 @@ esp_err_t ServiceConsole::start() noexcept {
         std::printf(", temp help");
 #endif
         std::printf("\n");
-        std::printf("Logi ESP_LOG na UART: OFF (logs on/off); WWW/MQTT bez zmian\n");
+        std::printf("Logi ESP_LOG na UART: OFF (logs on/off); MQTT bez zmian\n");
     } else {
         DebugLog::instance().setUartEnabled(true);
     }
@@ -271,10 +294,157 @@ int ServiceConsole::logsCommandEntry(void* const, const int argc, char** const a
     return 1;
 }
 
+int ServiceConsole::diagCommandEntry(void* const context, const int argc,
+                                     char** const argv) noexcept {
+    stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
+    return static_cast<ServiceConsole*>(context)->handleDiagCommand(argc, argv);
+}
+
+int ServiceConsole::handleDiagCommand(const int argc, char** const argv) noexcept {
+    if (argc != 2) {
+        std::printf("Uzycie: diag <status|ota|hardware|stacks|all>\n");
+        return 1;
+    }
+    const bool all = std::strcmp(argv[1], "all") == 0;
+    if (all)
+        std::printf("\x1b[2J\x1b[H");
+    if (all || std::strcmp(argv[1], "status") == 0)
+        printDiagStatus();
+    else if (std::strcmp(argv[1], "ota") == 0)
+        printDiagOta();
+    else if (std::strcmp(argv[1], "hardware") == 0)
+        printDiagHardware();
+    else if (std::strcmp(argv[1], "stacks") == 0)
+        printDiagStacks();
+    else {
+        std::printf("Uzycie: diag <status|ota|hardware|stacks|all>\n");
+        return 1;
+    }
+    if (all) {
+        printDiagOta();
+        printDiagHardware();
+        printDiagStacks();
+    }
+    return 0;
+}
+
+void ServiceConsole::printDiagStatus() const noexcept {
+    std::printf("\x1b[1;36mSTEROWNIK LED  %s\x1b[0m\n", esp_app_get_description()->version);
+    std::printf(
+        "Uptime %lu s | heap %lu B | blok %lu B | minimum %lu B\n",
+        static_cast<unsigned long>(esp_timer_get_time() / 1'000'000),
+        static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        static_cast<unsigned long>(
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        static_cast<unsigned long>(
+            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    WifiService::Status wifi{};
+    if (wifi_service_.tryGetStatus(wifi)) {
+        std::printf("Wi-Fi: %s  IP %s  RSSI %d dBm\n", stateName(wifi.state),
+                    shownOrDash(wifi.ip.data()), static_cast<int>(wifi.rssi_dbm));
+    } else {
+        std::printf("Wi-Fi: status zajety\n");
+    }
+    MqttService::Status mqtt{};
+    if (mqtt_service_.tryGetStatus(mqtt)) {
+        std::printf("MQTT: %s  polaczenia %lu  outbox %lu B  backlog %s\n",
+                    mqttStateName(mqtt.state), static_cast<unsigned long>(mqtt.connect_count),
+                    static_cast<unsigned long>(mqtt.outbox_bytes),
+                    mqtt.publish_backlog ? "tak" : "nie");
+        std::printf("Sync: SUBACK %u/%u  Discovery %s  JSON %lu B  blad %s\n",
+                    static_cast<unsigned>(mqtt.subscriptions_done),
+                    static_cast<unsigned>(mqtt.subscriptions_total),
+                    mqtt.discovery_confirmed ? "PUBACK"
+                                             : (mqtt.discovery_queued ? "oczekuje" : "brak"),
+                    static_cast<unsigned long>(mqtt.discovery_payload_bytes),
+                    MqttService::syncErrorName(mqtt.last_sync_error));
+    } else {
+        std::printf("MQTT: status zajety\n");
+    }
+    MqttService::Snapshot snapshot{};
+    if (mqtt_service_.tryGetSnapshot(snapshot)) {
+        for (std::size_t i = 0; i < snapshot.channels.size(); ++i)
+            std::printf("Kanal %u: %s %u%%  ", static_cast<unsigned>(i + 1U),
+                        snapshot.channels[i].on ? "ON" : "OFF",
+                        static_cast<unsigned>(snapshot.channels[i].brightness_percent));
+        std::printf("\nPIR: %s / %s\n", snapshot.pir_inputs[0].active ? "ruch" : "brak ruchu",
+                    snapshot.pir_inputs[1].active ? "ruch" : "brak ruchu");
+    }
+}
+
+void ServiceConsole::printDiagOta() const noexcept {
+    const auto ota = ota_service_.status();
+    std::printf("\x1b[1;36mOTA\x1b[0m  %s %u%%  %s -> %s\n", OtaService::stateName(ota.state),
+                static_cast<unsigned>(ota.progress_percent), ota.current_version.data(),
+                shownOrDash(ota.candidate_version.data()));
+    std::printf("Etap %s  blad %s  HTTP %d  TLS %d\n", shownOrDash(ota.stage.data()),
+                esp_err_to_name(ota.last_error), ota.http_status, ota.tls_error);
+    std::printf("Migawka OTA: heap %lu B  blok %lu B  minimum %lu B\n",
+                static_cast<unsigned long>(ota.free_heap),
+                static_cast<unsigned long>(ota.largest_block),
+                static_cast<unsigned long>(ota.minimum_free_heap));
+    std::printf("Przed abort: heap %lu B  blok %lu B (0 = brak migawki)\n",
+                static_cast<unsigned long>(ota.failure_free_heap),
+                static_cast<unsigned long>(ota.failure_largest_block));
+    std::printf("Auto: %s  proby %lu  ostatnia %lu s  nastepna %lu s  blad %s\n",
+                ota.auto_checking ? "sprawdza" : "czeka",
+                static_cast<unsigned long>(ota.auto_checks),
+                static_cast<unsigned long>(ota.auto_last_check_s),
+                static_cast<unsigned long>(ota.auto_next_check_s), esp_err_to_name(ota.auto_error));
+}
+
+void ServiceConsole::printDiagHardware() const noexcept {
+    HardwareDiagnostics hardware{};
+    if (!led_controller_.tryGetHardwareDiagnostics(hardware) || !hardware.sampled) {
+        std::printf("Diagnostyka I2C/LCD chwilowo niedostepna\n");
+        return;
+    }
+    std::printf("\x1b[1;36mI2C / LCD / DS1307\x1b[0m\n");
+    std::printf("I2C: %s  odzyskania %lu  blad %s\n", hardware.bus_initialized ? "gotowe" : "brak",
+                static_cast<unsigned long>(hardware.bus_recoveries),
+                esp_err_to_name(static_cast<esp_err_t>(hardware.bus_recovery_error)));
+    std::printf("LCD: %s  I/O %s  blad %s  ramki %lu  ponowienia %lu\n",
+                hardware.lcd_ready ? "gotowy" : "niedostepny",
+                hardware.lcd_io.responding ? "OK" : "brak",
+                esp_err_to_name(static_cast<esp_err_t>(hardware.lcd_error)),
+                static_cast<unsigned long>(hardware.frames),
+                static_cast<unsigned long>(hardware.lcd_retries));
+    std::printf("LCD DDRAM: kontrole %lu  niezgodnosci %lu  blad %s\n",
+                static_cast<unsigned long>(hardware.checks),
+                static_cast<unsigned long>(hardware.mismatches),
+                esp_err_to_name(static_cast<esp_err_t>(hardware.ddram_error)));
+    const auto& nvram = hardware.nvram;
+    std::printf("DS1307: %s  etap %s  blad etapu %s / %s  proby %lu  bledy %lu\n",
+                nvram.enabled ? (nvram.io.responding ? "odpowiada" : "brak odpowiedzi")
+                              : "wylaczony",
+                nvramOperationName(nvram.operation), nvramOperationName(nvram.failed_operation),
+                esp_err_to_name(static_cast<esp_err_t>(nvram.last_error)),
+                static_cast<unsigned long>(nvram.io.attempts),
+                static_cast<unsigned long>(nvram.io.failures));
+    std::printf("DS1307 rekord: %s  zapis %s  sekwencja %lu  slot %d\n",
+                nvram.record_valid ? "poprawny" : "brak",
+                nvram.save_pending ? "oczekuje" : "bez zmian",
+                static_cast<unsigned long>(nvram.sequence), nvram.slot);
+}
+
+void ServiceConsole::printDiagStacks() noexcept {
+    std::printf("\x1b[1;36mSTOSY\x1b[0m\n");
+    for (unsigned index = 0; index < stack_monitor::kCount; ++index) {
+        const auto task = static_cast<stack_monitor::Task>(index);
+        stack_model::Record record{};
+        if (stack_monitor::read(task, record) && record.valid)
+            std::printf("%-12s  wolne min %lu / %lu B  %s%s\n", stack_monitor::name(task),
+                        static_cast<unsigned long>(record.minimum),
+                        static_cast<unsigned long>(record.budget),
+                        stack_model::name(record.severity()),
+                        record.finished ? " (zakonczony)" : "");
+    }
+}
+
 int ServiceConsole::commandEntry(void* const context, const int argc, char** const argv) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
     auto* const console = static_cast<ServiceConsole*>(context);
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (console->mustChangeWebPassword())
         return printPasswordChangeRequired();
 #endif
@@ -285,7 +455,7 @@ int ServiceConsole::mqttCommandEntry(void* const context, const int argc,
                                      char** const argv) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
     auto* const console = static_cast<ServiceConsole*>(context);
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (console->mustChangeWebPassword())
         return printPasswordChangeRequired();
 #endif
@@ -297,15 +467,18 @@ int ServiceConsole::settingsCommandEntry(void* const context, const int argc,
                                          char** const argv) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
     auto* const console = static_cast<ServiceConsole*>(context);
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (console->mustChangeWebPassword() &&
         !(argc == 2 &&
           (std::strcmp(argv[1], "web-password") == 0 || std::strcmp(argv[1], "status") == 0 ||
            std::strcmp(argv[1], "help") == 0)) &&
         !(argc == 3 && std::strcmp(argv[1], "clear") == 0))
         return printPasswordChangeRequired();
+#endif
     return console->handleSettingsCommand(argc, argv);
 }
 
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 bool ServiceConsole::mustChangeWebPassword() const noexcept {
     const auto state = settings_service_.status();
     return state.storage_ready && !state.web_password_set;
@@ -316,13 +489,14 @@ int ServiceConsole::printPasswordChangeRequired() noexcept {
     return 1;
 }
 #endif
+#endif
 
 #if LED_CONTROLLER_INA228_ENABLED
 int ServiceConsole::ina228CommandEntry(void* const context, const int argc,
                                        char** const argv) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
     auto* const console = static_cast<ServiceConsole*>(context);
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (console->mustChangeWebPassword())
         return printPasswordChangeRequired();
 #endif
@@ -335,7 +509,7 @@ int ServiceConsole::temperatureCommandEntry(void* const context, const int argc,
                                             char** const argv) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
     auto* const console = static_cast<ServiceConsole*>(context);
-#if LED_CONTROLLER_AT24C08_ENABLED
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (console->mustChangeWebPassword())
         return printPasswordChangeRequired();
 #endif
@@ -548,6 +722,7 @@ int ServiceConsole::handleSettingsCommand(const int argc, char** const argv) noe
         printSettingsStatus();
         return 0;
     }
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     if (std::strcmp(argv[1], "web-password") == 0) {
         if (argc != 2) {
             std::printf("Uzycie: settings web-password (haslo podaj w ukrytym monicie)\n");
@@ -574,6 +749,7 @@ int ServiceConsole::handleSettingsCommand(const int argc, char** const argv) noe
         printResult("nowe haslo WWW przyjete; potwierdz zapis przez settings status", result);
         return (result == ESP_OK) ? 0 : 1;
     }
+#endif
     if ((argc == 2) && (std::strcmp(argv[1], "save") == 0)) {
         settings_service_.requestSave();
         std::printf("OK: zapis ustawien zlecony; wynik sprawdz przez settings status\n");
@@ -946,7 +1122,11 @@ void ServiceConsole::printSettingsStatus() const noexcept {
     std::printf("Przypisane role DS18B20: %u/2\n",
                 static_cast<unsigned>(status.temperature_assignments));
     std::printf("Jasnosc i stany LED: nie sa zapisywane\n");
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     std::printf("Haslo WWW: %s\n", status.web_password_set ? "ustawione" : "wymaga zmiany z admin");
+#else
+    std::printf("Panel HTTPS: wylaczony (haslo zachowane)\n");
+#endif
     std::printf("Ostatni wynik: %s\n", esp_err_to_name(status.last_error));
 }
 #endif
@@ -1097,7 +1277,9 @@ void ServiceConsole::printSettingsHelp() noexcept {
     std::printf("  settings reload\n");
     std::printf("  settings clear CONFIRM\n");
     std::printf("  settings ina-cal <-100000..100000>\n");
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     std::printf("  settings web-password\n");
+#endif
     std::printf("Po poprawnym wifi apply lub mqtt apply zapis nastepuje po 5 s.\n");
     std::printf("Jasnosc i stany kanalow LED nigdy nie trafiaja do EEPROM-u.\n");
 }

@@ -4,7 +4,9 @@
 
 #include "MqttService.hpp"
 #include "SettingsService.hpp"
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 #include "WebPassword.hpp"
+#endif
 #include "WifiService.hpp"
 #if LED_CONTROLLER_DS18B20_ENABLED
 #include "Ds18b20Service.hpp"
@@ -309,6 +311,7 @@ esp_err_t SettingsService::setInaCurrentCorrectionPpm(const std::int32_t correct
     return ESP_OK;
 }
 
+#if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
 esp_err_t SettingsService::setWebPassword(const char* password) noexcept {
     persistent_settings::WebCredential candidate{};
     esp_err_t result = web_password::create(password, candidate);
@@ -362,6 +365,7 @@ SettingsService::readWebCredential(persistent_settings::WebCredential& output) c
     output = web_active_credential_;
     return ESP_OK;
 }
+#endif
 
 bool SettingsService::isInitialized() const noexcept {
     return initialized_ && key_provider_.isReady();
