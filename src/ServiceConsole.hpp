@@ -8,7 +8,9 @@
 #include "esp_console.h"
 #include "esp_err.h"
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 
 class LedController;
 class OtaService;
@@ -30,6 +32,7 @@ class ServiceConsole final {
     static int commandEntry(void* context, int argc, char** argv) noexcept;
     static int mqttCommandEntry(void* context, int argc, char** argv) noexcept;
     static int logsCommandEntry(void* context, int argc, char** argv) noexcept;
+    static int termCommandEntry(void* context, int argc, char** argv) noexcept;
     static int diagCommandEntry(void* context, int argc, char** argv) noexcept;
 #if LED_CONTROLLER_AT24C08_ENABLED
     static int settingsCommandEntry(void* context, int argc, char** argv) noexcept;
@@ -43,10 +46,14 @@ class ServiceConsole final {
     int handleCommand(int argc, char** argv) noexcept;
     int handleMqttCommand(int argc, char** argv) noexcept;
     int handleDiagCommand(int argc, char** argv) noexcept;
+    int handleTermCommand(int argc, char** argv) noexcept;
+    int handleDiagWatch() noexcept;
+    void renderWatchRows(std::array<std::uint32_t, 18>& hashes) const noexcept;
+    void printDiagHeading(const char* title) const noexcept;
     void printDiagStatus() const noexcept;
     void printDiagOta() const noexcept;
     void printDiagHardware() const noexcept;
-    static void printDiagStacks() noexcept;
+    void printDiagStacks() const noexcept;
 #if LED_CONTROLLER_AT24C08_ENABLED
     int handleSettingsCommand(int argc, char** argv) noexcept;
 #if LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
@@ -91,4 +98,5 @@ class ServiceConsole final {
     esp_console_repl_t* repl_{nullptr};
     bool initialized_{false};
     bool started_{false};
+    bool vt100_{false};
 };

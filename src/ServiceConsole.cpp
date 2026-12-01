@@ -13,12 +13,14 @@
 #endif
 #include "LedController.hpp"
 #include "OtaService.hpp"
+#include "TerminalUi.hpp"
 #include "driver/uart.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "linenoise/linenoise.h"
 
 #include <array>
 #include <cerrno>
@@ -51,8 +53,10 @@ constexpr char kMqttCommandHint[] =
     "<help|uri|username|password|topic|discovery|apply|status|disconnect|clear>";
 constexpr char kLogsCommandHelp[] = "Logi ESP_LOG na UART (diagnostyka MQTT pozostaje aktywna)";
 constexpr char kLogsCommandHint[] = "<status|on|off>";
+constexpr char kTermCommandHelp[] = "Tryb terminala UART: plain, vt100 lub probe";
+constexpr char kTermCommandHint[] = "<status|plain|vt100|probe>";
 constexpr char kDiagCommandHelp[] = "Diagnostyka VT100: siec, OTA, I2C/LCD, stos i pamiec";
-constexpr char kDiagCommandHint[] = "<status|ota|hardware|stacks|all>";
+constexpr char kDiagCommandHint[] = "<status|ota|hardware|stacks|all|watch>";
 #if LED_CONTROLLER_INA228_ENABLED
 constexpr char kIna228CommandHelp[] = "Diagnostyka opcjonalnego monitora energii INA228";
 constexpr char kIna228CommandHint[] = "<help|status>";
@@ -111,6 +115,15 @@ void printRom(const std::uint64_t rom_id) noexcept {
     }
 }
 #endif
+
+void writeWatchRow(std::array<std::uint32_t, 18>& hashes, const unsigned row,
+                   const char* const text) noexcept {
+    const std::uint32_t hash = terminal_ui::lineHash(text);
+    if (hashes[row] != hash) {
+        std::printf("\x1b[%u;1H%s\x1b[K", row, text);
+        hashes[row] = hash;
+    }
+}
 } // namespace
 
 ServiceConsole::ServiceConsole(WifiService& wifi_service, MqttService& mqtt_service,
@@ -189,6 +202,17 @@ esp_err_t ServiceConsole::initialize() noexcept {
         return result;
     }
 
+    esp_console_cmd_t term_command{};
+    term_command.command = "term";
+    term_command.help = kTermCommandHelp;
+    term_command.hint = kTermCommandHint;
+    term_command.func_w_context = termCommandEntry;
+    term_command.context = this;
+    result = esp_console_cmd_register(&term_command);
+    if (result != ESP_OK) {
+        return result;
+    }
+
     esp_console_cmd_t diag_command{};
     diag_command.command = "diag";
     diag_command.help = kDiagCommandHelp;
@@ -249,11 +273,13 @@ esp_err_t ServiceConsole::start() noexcept {
     }
 
     DebugLog::instance().setUartEnabled(false);
+    DebugLog::instance().setUartColors(false);
+    linenoiseSetDumbMode(1);
     const esp_err_t result = esp_console_start_repl(repl_);
     if (result == ESP_OK) {
         started_ = true;
-        std::printf(
-            "Konsola serwisowa gotowa. Wpisz: wifi help, mqtt help, logs status, diag status");
+        std::printf("Konsola serwisowa gotowa. Wpisz: wifi help, mqtt help, logs status, term "
+                    "status, diag status");
 #if LED_CONTROLLER_AT24C08_ENABLED
         std::printf(", settings help");
 #endif
@@ -294,6 +320,36 @@ int ServiceConsole::logsCommandEntry(void* const, const int argc, char** const a
     return 1;
 }
 
+int ServiceConsole::termCommandEntry(void* const context, const int argc,
+                                     char** const argv) noexcept {
+    stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
+    return static_cast<ServiceConsole*>(context)->handleTermCommand(argc, argv);
+}
+
+int ServiceConsole::handleTermCommand(const int argc, char** const argv) noexcept {
+    if (argc > 2) {
+        std::printf("Uzycie: term <status|plain|vt100|probe>\n");
+        return 1;
+    }
+    if (argc == 2) {
+        if (std::strcmp(argv[1], "plain") == 0) {
+            vt100_ = false;
+        } else if (std::strcmp(argv[1], "vt100") == 0) {
+            vt100_ = true;
+        } else if (std::strcmp(argv[1], "probe") == 0) {
+            vt100_ = (linenoiseProbe() == 0);
+        } else if (std::strcmp(argv[1], "status") != 0) {
+            std::printf("Uzycie: term <status|plain|vt100|probe>\n");
+            return 1;
+        }
+        linenoiseSetDumbMode(vt100_ ? 0 : 1);
+        DebugLog::instance().setUartColors(vt100_);
+    }
+    std::printf("Terminal UART: %s; logi: %s\n", vt100_ ? "VT100" : "plain",
+                DebugLog::instance().uartEnabled() ? "ON" : "OFF");
+    return 0;
+}
+
 int ServiceConsole::diagCommandEntry(void* const context, const int argc,
                                      char** const argv) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::console, 4096);
@@ -302,11 +358,14 @@ int ServiceConsole::diagCommandEntry(void* const context, const int argc,
 
 int ServiceConsole::handleDiagCommand(const int argc, char** const argv) noexcept {
     if (argc != 2) {
-        std::printf("Uzycie: diag <status|ota|hardware|stacks|all>\n");
+        std::printf("Uzycie: diag <status|ota|hardware|stacks|all|watch>\n");
         return 1;
     }
+    if (std::strcmp(argv[1], "watch") == 0) {
+        return handleDiagWatch();
+    }
     const bool all = std::strcmp(argv[1], "all") == 0;
-    if (all)
+    if (all && vt100_)
         std::printf("\x1b[2J\x1b[H");
     if (all || std::strcmp(argv[1], "status") == 0)
         printDiagStatus();
@@ -317,7 +376,7 @@ int ServiceConsole::handleDiagCommand(const int argc, char** const argv) noexcep
     else if (std::strcmp(argv[1], "stacks") == 0)
         printDiagStacks();
     else {
-        std::printf("Uzycie: diag <status|ota|hardware|stacks|all>\n");
+        std::printf("Uzycie: diag <status|ota|hardware|stacks|all|watch>\n");
         return 1;
     }
     if (all) {
@@ -328,8 +387,190 @@ int ServiceConsole::handleDiagCommand(const int argc, char** const argv) noexcep
     return 0;
 }
 
+void ServiceConsole::printDiagHeading(const char* const title) const noexcept {
+    if (vt100_) {
+        std::printf("\x1b[1;36m%s\x1b[0m\n", title);
+    } else {
+        std::printf("%s\n", title);
+    }
+}
+
+int ServiceConsole::handleDiagWatch() noexcept {
+    if (!vt100_) {
+        std::printf("Najpierw wlacz: term vt100 (lub term probe)\n");
+        return 1;
+    }
+
+    auto& logger = DebugLog::instance();
+    const bool previous_logs = logger.uartEnabled();
+    logger.setUartEnabled(false);
+    std::array<std::uint32_t, 18> hashes{};
+    std::printf("\x1b[?1049h\x1b[?25l\x1b[2J");
+    constexpr unsigned kMaximumSeconds = 30U * 60U;
+    for (unsigned elapsed = 0; elapsed < kMaximumSeconds; ++elapsed) {
+        renderWatchRows(hashes);
+        std::fflush(stdout);
+        std::uint8_t input = 0;
+        const int received =
+            uart_read_bytes(CONFIG_ESP_CONSOLE_UART_NUM, &input, 1, pdMS_TO_TICKS(1'000));
+        if (received < 0 ||
+            (received == 1 && (input == 'q' || input == 'Q' || input == 3U || input == 27U))) {
+            break;
+        }
+    }
+    std::printf("\x1b[0m\x1b[?25h\x1b[?1049l\n");
+    std::fflush(stdout);
+    logger.setUartEnabled(previous_logs);
+    return 0;
+}
+
+void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) const noexcept {
+    char line[96]{};
+    std::snprintf(line, sizeof(line), "STEROWNIK LED  %s  |  DIAGNOSTYKA",
+                  esp_app_get_description()->version);
+    writeWatchRow(hashes, 1, line);
+    std::snprintf(
+        line, sizeof(line), "Czas %lu s | heap %lu B | blok %lu B | minimum %lu B",
+        static_cast<unsigned long>(esp_timer_get_time() / 1'000'000),
+        static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        static_cast<unsigned long>(
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        static_cast<unsigned long>(
+            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    writeWatchRow(hashes, 2, line);
+
+    WifiService::Status wifi{};
+    if (wifi_service_.tryGetStatus(wifi)) {
+        std::snprintf(line, sizeof(line), "Wi-Fi: %s | IP %s | RSSI %d dBm", stateName(wifi.state),
+                      shownOrDash(wifi.ip.data()), static_cast<int>(wifi.rssi_dbm));
+    } else {
+        std::snprintf(line, sizeof(line), "Wi-Fi: status zajety");
+    }
+    writeWatchRow(hashes, 3, line);
+
+    MqttService::Status mqtt{};
+    if (mqtt_service_.tryGetStatus(mqtt)) {
+        std::snprintf(line, sizeof(line), "MQTT: %s | polaczenia %lu | outbox %lu B | backlog %s",
+                      mqttStateName(mqtt.state), static_cast<unsigned long>(mqtt.connect_count),
+                      static_cast<unsigned long>(mqtt.outbox_bytes),
+                      mqtt.publish_backlog ? "tak" : "nie");
+        writeWatchRow(hashes, 4, line);
+        std::snprintf(line, sizeof(line), "Sync: SUBACK %u/%u | Discovery %s | %lu B | %s",
+                      static_cast<unsigned>(mqtt.subscriptions_done),
+                      static_cast<unsigned>(mqtt.subscriptions_total),
+                      mqtt.discovery_confirmed ? "PUBACK"
+                                               : (mqtt.discovery_queued ? "czeka" : "brak"),
+                      static_cast<unsigned long>(mqtt.discovery_payload_bytes),
+                      MqttService::syncErrorName(mqtt.last_sync_error));
+    } else {
+        writeWatchRow(hashes, 4, "MQTT: status zajety");
+        std::snprintf(line, sizeof(line), "Sync: status zajety");
+    }
+    writeWatchRow(hashes, 5, line);
+
+    MqttService::Snapshot snapshot{};
+    if (mqtt_service_.tryGetSnapshot(snapshot)) {
+        std::snprintf(line, sizeof(line), "LED 1:%s %u%%  2:%s %u%%  3:%s %u%%",
+                      snapshot.channels[0].on ? "ON" : "OFF",
+                      static_cast<unsigned>(snapshot.channels[0].brightness_percent),
+                      snapshot.channels[1].on ? "ON" : "OFF",
+                      static_cast<unsigned>(snapshot.channels[1].brightness_percent),
+                      snapshot.channels[2].on ? "ON" : "OFF",
+                      static_cast<unsigned>(snapshot.channels[2].brightness_percent));
+        writeWatchRow(hashes, 6, line);
+        std::snprintf(line, sizeof(line), "LED 4:%s %u%%  5:%s %u%%",
+                      snapshot.channels[3].on ? "ON" : "OFF",
+                      static_cast<unsigned>(snapshot.channels[3].brightness_percent),
+                      snapshot.channels[4].on ? "ON" : "OFF",
+                      static_cast<unsigned>(snapshot.channels[4].brightness_percent));
+        writeWatchRow(hashes, 7, line);
+        std::snprintf(line, sizeof(line), "PIR 1:%s  2:%s",
+                      snapshot.pir_inputs[0].active ? "ruch" : "spoczynek",
+                      snapshot.pir_inputs[1].active ? "ruch" : "spoczynek");
+        writeWatchRow(hashes, 8, line);
+#if LED_CONTROLLER_INA228_ENABLED
+        std::snprintf(line, sizeof(line), "INA228: %s | %ld mA | %lu mV | %lu mW",
+                      snapshot.ina228.valid ? "pomiar" : "brak",
+                      static_cast<long>(snapshot.ina228.current_milliamps),
+                      static_cast<unsigned long>(snapshot.ina228.bus_voltage_millivolts),
+                      static_cast<unsigned long>(snapshot.ina228.power_milliwatts));
+        writeWatchRow(hashes, 9, line);
+#else
+        writeWatchRow(hashes, 9, "INA228: wylaczony w kompilacji");
+#endif
+#if LED_CONTROLLER_DS18B20_ENABLED
+        const auto& enclosure =
+            snapshot.temperatures.roles[static_cast<std::size_t>(TemperatureRole::enclosure)];
+        const auto& radiator =
+            snapshot.temperatures.roles[static_cast<std::size_t>(TemperatureRole::radiator)];
+        std::snprintf(
+            line, sizeof(line), "DS18B20: obudowa %s %ld mC | radiator %s %ld mC",
+            enclosure.valid ? "OK" : "brak", static_cast<long>(enclosure.temperature_millicelsius),
+            radiator.valid ? "OK" : "brak", static_cast<long>(radiator.temperature_millicelsius));
+        writeWatchRow(hashes, 10, line);
+#else
+        writeWatchRow(hashes, 10, "DS18B20: wylaczony w kompilacji");
+#endif
+    } else {
+        for (unsigned row = 6; row <= 10; ++row) {
+            writeWatchRow(hashes, row, "Stan LED/PIR/czujnikow: status zajety");
+        }
+    }
+
+    OtaService::Status ota{};
+    if (ota_service_.tryGetStatus(ota)) {
+        std::snprintf(line, sizeof(line), "OTA: %s %u%% | %s -> %s | etap %s",
+                      OtaService::stateName(ota.state), static_cast<unsigned>(ota.progress_percent),
+                      ota.current_version.data(), shownOrDash(ota.candidate_version.data()),
+                      shownOrDash(ota.stage.data()));
+        writeWatchRow(hashes, 11, line);
+        std::snprintf(line, sizeof(line), "OTA blad: %s | HTTP %d | TLS %d | auto %s",
+                      esp_err_to_name(ota.last_error), ota.http_status, ota.tls_error,
+                      esp_err_to_name(ota.auto_error));
+        writeWatchRow(hashes, 12, line);
+        std::snprintf(line, sizeof(line), "OTA heap: %lu B | blok %lu B | przed abort %lu/%lu B",
+                      static_cast<unsigned long>(ota.free_heap),
+                      static_cast<unsigned long>(ota.largest_block),
+                      static_cast<unsigned long>(ota.failure_free_heap),
+                      static_cast<unsigned long>(ota.failure_largest_block));
+    } else {
+        writeWatchRow(hashes, 11, "OTA: status zajety");
+        writeWatchRow(hashes, 12, "OTA blad: status zajety");
+        std::snprintf(line, sizeof(line), "OTA heap: status zajety");
+    }
+    writeWatchRow(hashes, 13, line);
+
+    HardwareDiagnostics hardware{};
+    if (led_controller_.tryGetHardwareDiagnostics(hardware) && hardware.sampled) {
+        std::snprintf(line, sizeof(line), "I2C: %s | odzyskania %lu | blad %s",
+                      hardware.bus_initialized ? "gotowe" : "brak",
+                      static_cast<unsigned long>(hardware.bus_recoveries),
+                      esp_err_to_name(static_cast<esp_err_t>(hardware.bus_recovery_error)));
+        writeWatchRow(hashes, 14, line);
+        std::snprintf(line, sizeof(line), "LCD: %s | I/O %s | blad %s | ramki %lu",
+                      hardware.lcd_ready ? "gotowy" : "brak",
+                      hardware.lcd_io.responding ? "OK" : "brak",
+                      esp_err_to_name(static_cast<esp_err_t>(hardware.lcd_error)),
+                      static_cast<unsigned long>(hardware.frames));
+        writeWatchRow(hashes, 15, line);
+        std::snprintf(line, sizeof(line), "DS1307: %s | etap %s | blad %s",
+                      hardware.nvram.io.responding ? "odpowiada" : "brak",
+                      nvramOperationName(hardware.nvram.failed_operation),
+                      esp_err_to_name(static_cast<esp_err_t>(hardware.nvram.last_error)));
+        writeWatchRow(hashes, 16, line);
+    } else {
+        for (unsigned row = 14; row <= 16; ++row) {
+            writeWatchRow(hashes, row, "I2C/LCD/DS1307: status zajety lub niedostepny");
+        }
+    }
+    writeWatchRow(hashes, 17, "q / Esc / Ctrl-C: wyjscie | automatyczny powrot po 30 minutach");
+}
+
 void ServiceConsole::printDiagStatus() const noexcept {
-    std::printf("\x1b[1;36mSTEROWNIK LED  %s\x1b[0m\n", esp_app_get_description()->version);
+    char heading[64]{};
+    std::snprintf(heading, sizeof(heading), "STEROWNIK LED  %s",
+                  esp_app_get_description()->version);
+    printDiagHeading(heading);
     std::printf(
         "Uptime %lu s | heap %lu B | blok %lu B | minimum %lu B\n",
         static_cast<unsigned long>(esp_timer_get_time() / 1'000'000),
@@ -374,7 +615,8 @@ void ServiceConsole::printDiagStatus() const noexcept {
 
 void ServiceConsole::printDiagOta() const noexcept {
     const auto ota = ota_service_.status();
-    std::printf("\x1b[1;36mOTA\x1b[0m  %s %u%%  %s -> %s\n", OtaService::stateName(ota.state),
+    printDiagHeading("OTA");
+    std::printf("%s %u%%  %s -> %s\n", OtaService::stateName(ota.state),
                 static_cast<unsigned>(ota.progress_percent), ota.current_version.data(),
                 shownOrDash(ota.candidate_version.data()));
     std::printf("Etap %s  blad %s  HTTP %d  TLS %d\n", shownOrDash(ota.stage.data()),
@@ -399,7 +641,7 @@ void ServiceConsole::printDiagHardware() const noexcept {
         std::printf("Diagnostyka I2C/LCD chwilowo niedostepna\n");
         return;
     }
-    std::printf("\x1b[1;36mI2C / LCD / DS1307\x1b[0m\n");
+    printDiagHeading("I2C / LCD / DS1307");
     std::printf("I2C: %s  odzyskania %lu  blad %s\n", hardware.bus_initialized ? "gotowe" : "brak",
                 static_cast<unsigned long>(hardware.bus_recoveries),
                 esp_err_to_name(static_cast<esp_err_t>(hardware.bus_recovery_error)));
@@ -427,8 +669,8 @@ void ServiceConsole::printDiagHardware() const noexcept {
                 static_cast<unsigned long>(nvram.sequence), nvram.slot);
 }
 
-void ServiceConsole::printDiagStacks() noexcept {
-    std::printf("\x1b[1;36mSTOSY\x1b[0m\n");
+void ServiceConsole::printDiagStacks() const noexcept {
+    printDiagHeading("STOSY");
     for (unsigned index = 0; index < stack_monitor::kCount; ++index) {
         const auto task = static_cast<stack_monitor::Task>(index);
         stack_model::Record record{};

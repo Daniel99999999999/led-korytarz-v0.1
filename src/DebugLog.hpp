@@ -27,6 +27,7 @@ class DebugLog final {
 #endif
     void setUartEnabled(bool enabled) noexcept;
     bool uartEnabled() const noexcept;
+    void setUartColors(bool enabled) noexcept;
     void noteTransportDrop() noexcept;
     void excludePublisherTask(TaskHandle_t task) noexcept;
     static std::uint32_t seconds() noexcept;
@@ -42,6 +43,7 @@ class DebugLog final {
     std::atomic_flag busy_ = ATOMIC_FLAG_INIT;
     std::atomic<bool> capture_enabled_{false};
     std::atomic<bool> uart_enabled_{true};
+    std::atomic<bool> uart_colors_{false};
     std::atomic<std::uint32_t> adapter_dropped_{0};
     std::atomic<TaskHandle_t> publisher_{nullptr};
     std::atomic<vprintf_like_t> previous_{nullptr};

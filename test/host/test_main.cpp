@@ -27,6 +27,7 @@
 #include "StackModel.hpp"
 #include "StatusIndicator.hpp"
 #include "TemperatureModel.hpp"
+#include "TerminalUi.hpp"
 #include "WebLogBuffer.hpp"
 
 #include <array>
@@ -77,6 +78,17 @@ void expectLine(const LcdDashboard::Line& actual, const char* const expected,
 }
 
 #define EXPECT_LINE(expected, actual) expectLine((actual), (expected), __LINE__)
+
+void testTerminalUi() noexcept {
+    EXPECT_TRUE(terminal_ui::logColor(nullptr) == nullptr);
+    EXPECT_TRUE(terminal_ui::logColor("") == nullptr);
+    EXPECT_TRUE(terminal_ui::logColor("plain log") == nullptr);
+    EXPECT_TRUE(std::strcmp(terminal_ui::logColor("E (123) test"), "\x1b[91m") == 0);
+    EXPECT_TRUE(std::strcmp(terminal_ui::logColor("W (123) test"), "\x1b[93m") == 0);
+    EXPECT_TRUE(std::strcmp(terminal_ui::logColor("I (123) test"), "\x1b[92m") == 0);
+    EXPECT_TRUE(terminal_ui::lineHash("LED ON") == terminal_ui::lineHash("LED ON"));
+    EXPECT_TRUE(terminal_ui::lineHash("LED ON") != terminal_ui::lineHash("LED OFF"));
+}
 
 std::uint64_t makeDs18b20Rom(const std::uint8_t serial_seed) noexcept {
     std::array<std::uint8_t, temperature_model::kRomSize> bytes{{
@@ -2108,6 +2120,7 @@ void testLcdAlertRotation() {
 }
 
 int main() {
+    testTerminalUi();
     testLcdAlertRotation();
     testNvramDiagnosticRecovery();
     testAutoOtaPolicy();

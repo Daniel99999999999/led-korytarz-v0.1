@@ -17,7 +17,9 @@ po analizie pamieci na urzadzeniu; sama zmiana konfiguracji nie jest OTA.
 ## Diagnostyka bez WWW
 
 Konsola UART: `diag status`, `diag ota`, `diag hardware`, `diag stacks` lub
-`diag all`. Ostatnie polecenie czysci ekran, a naglowki uzywaja kolorow VT100.
+`diag all`. Ostatnie polecenie czysci ekran tylko po `term vt100`, wtedy
+rowniez naglowki uzywaja kolorow VT100. `diag watch` pokazuje staly ekran
+z odswiezaniem zmian, tylko w trybie VT100. Szczegoly: [UART_TERMINAL.md](UART_TERMINAL.md).
 Komendy wypisuja migawki na zadanie i nie przerywaja wpisywania polecen.
 `logs on` wlacza surowe ESP_LOG na UART, `logs off` przywraca spokojna konsole.
 Samo podlaczenie terminala nie jest wykrywane przez TX/RX/GND. Bez linii

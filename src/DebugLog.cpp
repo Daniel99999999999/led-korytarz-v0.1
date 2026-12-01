@@ -1,5 +1,6 @@
 #include "DebugLog.hpp"
 
+#include "TerminalUi.hpp"
 #include "esp_system.h"
 #include "esp_timer.h"
 
@@ -66,6 +67,9 @@ void DebugLog::setUartEnabled(const bool enabled) noexcept {
 bool DebugLog::uartEnabled() const noexcept {
     return uart_enabled_.load(std::memory_order_acquire);
 }
+void DebugLog::setUartColors(const bool enabled) noexcept {
+    uart_colors_.store(enabled, std::memory_order_release);
+}
 void DebugLog::noteTransportDrop() noexcept {
     adapter_dropped_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -79,7 +83,19 @@ int DebugLog::output(const char* format, va_list args) {
     if (uart_enabled) {
         va_list uart_args;
         va_copy(uart_args, args);
+        const char* const color =
+            (!xPortInIsrContext() && logger.uart_colors_.load(std::memory_order_acquire))
+                ? terminal_ui::logColor(format)
+                : nullptr;
+        if (color != nullptr) {
+            flockfile(stdout);
+            std::fputs(color, stdout);
+        }
         result = logger.previous_.load(std::memory_order_acquire)(format, uart_args);
+        if (color != nullptr) {
+            std::fputs(terminal_ui::kReset, stdout);
+            funlockfile(stdout);
+        }
         va_end(uart_args);
     }
     // ESP_LOG is not an ISR API. Do not add formatting/queue work to such a call.

@@ -1,5 +1,19 @@
 # Execution Plans
 
+## 2026-12-01 - konsola UART plain/VT100 i ekran diagnostyczny
+
+- [x] Zachowac domyslnie spokojna konsole ASCII, bez logow i sekwencji ANSI.
+- [x] Dodac jawne `term plain/vt100/probe`, kolorowanie ESP_LOG i ekran `diag watch`.
+- [x] Ekran: stale wiersze z LED/PIR, Wi-Fi, MQTT, OTA, pamieci i I2C; odswiezanie zmian, wyjscie z timeoutem.
+- [ ] Wypchnac zrodla przed testami zmian, bez taga i obrazu firmware.
+- [ ] Uruchomic check.sh, poprawic bledy, zweryfikowac rozmiar RAM/stos.
+- [ ] HIL: PuTTY/PlatformIO, tryby plain/VT100, powrot z `diag watch`, wplyw na lokalne sterowanie.
+
+Sama linia UART TX/RX/GND nie daje wiarygodnej informacji o polaczeniu terminala.
+`term probe` pyta terminal o odpowiedz ANSI na zadanie; nie jest automatycznym
+wykrywaniem fizycznego podlaczenia. Push do main nie uruchamia publikacji OTA
+(workflow reaguje tylko na tag `v*.*.*`).
+
 ## 2026-12-01 - odciazenie RAM przed OTA
 
 - [x] Wylaczyc panel HTTPS i jego bufory na etapie kompilacji, zachowujac OTA i format EEPROM.
