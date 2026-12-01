@@ -88,13 +88,17 @@ int DebugLog::output(const char* format, va_list args) {
                 ? terminal_ui::logColor(format)
                 : nullptr;
         if (color != nullptr) {
+#if defined(ESP_PLATFORM)
             flockfile(stdout);
+#endif
             std::fputs(color, stdout);
         }
         result = logger.previous_.load(std::memory_order_acquire)(format, uart_args);
         if (color != nullptr) {
             std::fputs(terminal_ui::kReset, stdout);
+#if defined(ESP_PLATFORM)
             funlockfile(stdout);
+#endif
         }
         va_end(uart_args);
     }

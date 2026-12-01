@@ -5,14 +5,18 @@
 - [x] Zachowac domyslnie spokojna konsole ASCII, bez logow i sekwencji ANSI.
 - [x] Dodac jawne `term plain/vt100/probe`, kolorowanie ESP_LOG i ekran `diag watch`.
 - [x] Ekran: stale wiersze z LED/PIR, Wi-Fi, MQTT, OTA, pamieci i I2C; odswiezanie zmian, wyjscie z timeoutem.
-- [ ] Wypchnac zrodla przed testami zmian, bez taga i obrazu firmware.
-- [ ] Uruchomic check.sh, poprawic bledy, zweryfikowac rozmiar RAM/stos.
+- [x] Wypchnac zrodla przed testami zmian, bez taga i obrazu firmware (b1f817d).
+- [x] Uruchomic check.sh, poprawic bledy, zweryfikowac rozmiar RAM/stos (build/CTest PASS).
 - [ ] HIL: PuTTY/PlatformIO, tryby plain/VT100, powrot z `diag watch`, wplyw na lokalne sterowanie.
 
 Sama linia UART TX/RX/GND nie daje wiarygodnej informacji o polaczeniu terminala.
 `term probe` pyta terminal o odpowiedz ANSI na zadanie; nie jest automatycznym
 wykrywaniem fizycznego podlaczenia. Push do main nie uruchamia publikacji OTA
 (workflow reaguje tylko na tag `v*.*.*`).
+Build 0.10.9: 96636 B statycznego RAM, 1313413 B flash; profil OTA (build
+bez uploadu): 96632 B RAM, 1313397 B flash. CTest 2/2 PASS. Ramka stosu
+`renderWatchRows` w obrazie bazowym: 1344 B (objdump), przy stosie zadania
+konsoli 4096 B; rzeczywisty zapas stosu i heap wymagaja pomiaru HIL.
 
 ## 2026-12-01 - odciazenie RAM przed OTA
 

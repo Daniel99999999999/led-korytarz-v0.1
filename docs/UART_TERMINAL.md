@@ -16,7 +16,8 @@ PlatformIO i proste terminale. MQTT i lokalne sterowanie dzialaja niezaleznie.
 
 `diag watch` pokazuje stany LED i PIR, Wi-Fi, MQTT/Discovery, INA228,
 DS18B20, OTA, heap oraz diagnostyke I2C/LCD/DS1307. Wiersze bez zmian nie sa
-drukowane ponownie. Podczas tego widoku surowe logi UART sa wstrzymane;
+drukowane ponownie. Ekran miesci sie w 80 kolumnach. Podczas tego widoku
+surowe logi UART sa wstrzymane;
 ich poprzednie ustawienie wraca po wyjsciu. Klawisz `q`, `Esc` lub `Ctrl-C`
 wychodzi bez Enter. Po 30 minutach widok sam wraca do konsoli, co ogranicza
 skutki utraty terminala. Komendy `diag status/ota/hardware/stacks` pozostaja
@@ -39,4 +40,5 @@ ustawieniom. Po restarcie powraca tryb `plain` i `logs off`.
    30 minutach; nastepnie zmierzyc `diag stacks` oraz heap przed i po.
 6. Wykonac `term plain` i sprawdzic, ze dalsze logi nie zawieraja ANSI.
 
-Zrodla mozna wypchnac bez taga. Nie uruchamiac profilu Upload OTA bez zgody.
+Numer zrodel: 0.10.9. To nie jest wydanie OTA; zrodla mozna wypchnac bez
+taga. Nie uruchamiac profilu Upload OTA bez zgody.

@@ -278,8 +278,7 @@ esp_err_t ServiceConsole::start() noexcept {
     const esp_err_t result = esp_console_start_repl(repl_);
     if (result == ESP_OK) {
         started_ = true;
-        std::printf("Konsola serwisowa gotowa. Wpisz: wifi help, mqtt help, logs status, term "
-                    "status, diag status");
+        std::printf("Konsola: wifi, mqtt, logs, term, diag");
 #if LED_CONTROLLER_AT24C08_ENABLED
         std::printf(", settings help");
 #endif
@@ -337,7 +336,11 @@ int ServiceConsole::handleTermCommand(const int argc, char** const argv) noexcep
         } else if (std::strcmp(argv[1], "vt100") == 0) {
             vt100_ = true;
         } else if (std::strcmp(argv[1], "probe") == 0) {
+            auto& logger = DebugLog::instance();
+            const bool previous_logs = logger.uartEnabled();
+            logger.setUartEnabled(false);
             vt100_ = (linenoiseProbe() == 0);
+            logger.setUartEnabled(previous_logs);
         } else if (std::strcmp(argv[1], "status") != 0) {
             std::printf("Uzycie: term <status|plain|vt100|probe>\n");
             return 1;
@@ -411,8 +414,9 @@ int ServiceConsole::handleDiagWatch() noexcept {
         renderWatchRows(hashes);
         std::fflush(stdout);
         std::uint8_t input = 0;
-        const int received =
-            uart_read_bytes(CONFIG_ESP_CONSOLE_UART_NUM, &input, 1, pdMS_TO_TICKS(1'000));
+        const int received = uart_read_bytes(
+            static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM), &input, 1,
+            pdMS_TO_TICKS(1'000));
         if (received < 0 ||
             (received == 1 && (input == 'q' || input == 'Q' || input == 3U || input == 27U))) {
             break;
@@ -425,7 +429,7 @@ int ServiceConsole::handleDiagWatch() noexcept {
 }
 
 void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) const noexcept {
-    char line[96]{};
+    char line[80]{};
     std::snprintf(line, sizeof(line), "STEROWNIK LED  %s  |  DIAGNOSTYKA",
                   esp_app_get_description()->version);
     writeWatchRow(hashes, 1, line);
@@ -489,11 +493,14 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
                       snapshot.pir_inputs[1].active ? "ruch" : "spoczynek");
         writeWatchRow(hashes, 8, line);
 #if LED_CONTROLLER_INA228_ENABLED
-        std::snprintf(line, sizeof(line), "INA228: %s | %ld mA | %lu mV | %lu mW",
-                      snapshot.ina228.valid ? "pomiar" : "brak",
-                      static_cast<long>(snapshot.ina228.current_milliamps),
-                      static_cast<unsigned long>(snapshot.ina228.bus_voltage_millivolts),
-                      static_cast<unsigned long>(snapshot.ina228.power_milliwatts));
+        if (snapshot.ina228.valid) {
+            std::snprintf(line, sizeof(line), "INA228: %ld mA | %lu mV | %lu mW",
+                          static_cast<long>(snapshot.ina228.current_milliamps),
+                          static_cast<unsigned long>(snapshot.ina228.bus_voltage_millivolts),
+                          static_cast<unsigned long>(snapshot.ina228.power_milliwatts));
+        } else {
+            std::snprintf(line, sizeof(line), "INA228: pomiar niedostepny");
+        }
         writeWatchRow(hashes, 9, line);
 #else
         writeWatchRow(hashes, 9, "INA228: wylaczony w kompilacji");
@@ -503,10 +510,22 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
             snapshot.temperatures.roles[static_cast<std::size_t>(TemperatureRole::enclosure)];
         const auto& radiator =
             snapshot.temperatures.roles[static_cast<std::size_t>(TemperatureRole::radiator)];
-        std::snprintf(
-            line, sizeof(line), "DS18B20: obudowa %s %ld mC | radiator %s %ld mC",
-            enclosure.valid ? "OK" : "brak", static_cast<long>(enclosure.temperature_millicelsius),
-            radiator.valid ? "OK" : "brak", static_cast<long>(radiator.temperature_millicelsius));
+        char enclosure_text[20]{};
+        char radiator_text[20]{};
+        if (enclosure.valid) {
+            std::snprintf(enclosure_text, sizeof(enclosure_text), "%ld mC",
+                          static_cast<long>(enclosure.temperature_millicelsius));
+        } else {
+            std::snprintf(enclosure_text, sizeof(enclosure_text), "brak");
+        }
+        if (radiator.valid) {
+            std::snprintf(radiator_text, sizeof(radiator_text), "%ld mC",
+                          static_cast<long>(radiator.temperature_millicelsius));
+        } else {
+            std::snprintf(radiator_text, sizeof(radiator_text), "brak");
+        }
+        std::snprintf(line, sizeof(line), "DS18B20: obudowa %s | radiator %s", enclosure_text,
+                      radiator_text);
         writeWatchRow(hashes, 10, line);
 #else
         writeWatchRow(hashes, 10, "DS18B20: wylaczony w kompilacji");
@@ -519,10 +538,10 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
 
     OtaService::Status ota{};
     if (ota_service_.tryGetStatus(ota)) {
-        std::snprintf(line, sizeof(line), "OTA: %s %u%% | %s -> %s | etap %s",
+        std::snprintf(line, sizeof(line), "OTA: %s %u%% | etap %s | %.16s -> %.16s",
                       OtaService::stateName(ota.state), static_cast<unsigned>(ota.progress_percent),
-                      ota.current_version.data(), shownOrDash(ota.candidate_version.data()),
-                      shownOrDash(ota.stage.data()));
+                      shownOrDash(ota.stage.data()), ota.current_version.data(),
+                      shownOrDash(ota.candidate_version.data()));
         writeWatchRow(hashes, 11, line);
         std::snprintf(line, sizeof(line), "OTA blad: %s | HTTP %d | TLS %d | auto %s",
                       esp_err_to_name(ota.last_error), ota.http_status, ota.tls_error,
@@ -554,7 +573,9 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
                       static_cast<unsigned long>(hardware.frames));
         writeWatchRow(hashes, 15, line);
         std::snprintf(line, sizeof(line), "DS1307: %s | etap %s | blad %s",
-                      hardware.nvram.io.responding ? "odpowiada" : "brak",
+                      hardware.nvram.enabled
+                          ? (hardware.nvram.io.responding ? "odpowiada" : "brak")
+                          : "wylaczony",
                       nvramOperationName(hardware.nvram.failed_operation),
                       esp_err_to_name(static_cast<esp_err_t>(hardware.nvram.last_error)));
         writeWatchRow(hashes, 16, line);
