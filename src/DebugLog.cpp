@@ -5,6 +5,7 @@
 #include "esp_timer.h"
 
 #include <cstdio>
+#include <new>
 
 DebugLog& DebugLog::instance() noexcept {
     static DebugLog instance;
@@ -25,10 +26,23 @@ bool DebugLog::setEnabled(const bool enabled) noexcept {
     if (busy_.test_and_set(std::memory_order_acquire)) {
         return false;
     }
-    if (enabled && !buffer_.active(seconds())) {
-        adapter_dropped_.store(0);
+    const auto now = seconds();
+    if (enabled) {
+        if (!buffer_) {
+            buffer_.reset(new (std::nothrow) DebugBuffer{});
+            if (!buffer_) {
+                busy_.clear(std::memory_order_release);
+                return false;
+            }
+        }
+        if (!buffer_->active(now)) {
+            adapter_dropped_.store(0);
+        }
+        buffer_->setEnabled(true, now);
+    } else {
+        capture_enabled_.store(false, std::memory_order_release);
+        buffer_.reset();
     }
-    buffer_.setEnabled(enabled, seconds());
     capture_enabled_.store(enabled, std::memory_order_release);
     busy_.clear(std::memory_order_release);
     return true;
@@ -37,9 +51,13 @@ bool DebugLog::status(Status& value) noexcept {
     if (busy_.test_and_set(std::memory_order_acquire)) {
         return false;
     }
-    value.active = buffer_.active(seconds());
-    value.dropped = buffer_.dropped() + adapter_dropped_.load(std::memory_order_relaxed);
+    value.active = buffer_ && buffer_->active(seconds());
+    value.dropped =
+        (buffer_ ? buffer_->dropped() : 0U) + adapter_dropped_.load(std::memory_order_relaxed);
     capture_enabled_.store(value.active, std::memory_order_release);
+    if (!value.active) {
+        buffer_.reset();
+    }
     busy_.clear(std::memory_order_release);
     return true;
 }
@@ -47,7 +65,7 @@ bool DebugLog::pop(DebugBuffer::Message& value) noexcept {
     if (busy_.test_and_set(std::memory_order_acquire)) {
         return false;
     }
-    const bool available = buffer_.pop(value, seconds());
+    const bool available = buffer_ && buffer_->pop(value, seconds());
     busy_.clear(std::memory_order_release);
     return available;
 }
@@ -152,12 +170,12 @@ int DebugLog::capture(const char* format, va_list args) noexcept {
 #if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     web_buffer_.push(text.data());
 #endif
-    if (capture_enabled_.load(std::memory_order_acquire) &&
+    if (buffer_ && capture_enabled_.load(std::memory_order_acquire) &&
         xTaskGetCurrentTaskHandle() != publisher_.load(std::memory_order_relaxed)) {
         if (static_cast<std::size_t>(written) >= text.size()) {
-            buffer_.noteDropped();
+            buffer_->noteDropped();
         }
-        static_cast<void>(buffer_.push(text.data(), seconds()));
+        static_cast<void>(buffer_->push(text.data(), seconds()));
     }
     busy_.clear(std::memory_order_release);
     return written;

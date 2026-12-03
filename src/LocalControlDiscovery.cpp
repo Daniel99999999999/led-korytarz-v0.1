@@ -6,8 +6,8 @@
 #include <cstdio>
 
 namespace local_control {
-bool appendDiscovery(cJSON* const components, const char* const base,
-                     const char* const device_id) noexcept {
+bool appendDiscovery(cJSON* const components, const char* const base, const char* const device_id,
+                     bool (*flush)(void*, cJSON*) noexcept, void* context) noexcept {
     if (components == nullptr || base == nullptr || device_id == nullptr) {
         return false;
     }
@@ -75,6 +75,8 @@ bool appendDiscovery(cJSON* const components, const char* const base,
                        nullptr) {
             return false;
         }
+        if (flush && !flush(context, components))
+            return false;
     }
     constexpr std::array<const char*, 3> ids{{"lcd_mode", "lcd_override", "lcd_night"}};
     constexpr std::array<const char*, 3> names{
@@ -133,6 +135,8 @@ bool appendDiscovery(cJSON* const components, const char* const base,
                    cJSON_AddStringToObject(component, "payload_off", "OFF") == nullptr) {
             return false;
         }
+        if (flush && !flush(context, components))
+            return false;
     }
     for (unsigned channel = 4; channel <= 5; ++channel)
         for (unsigned field = 0; field < 5; ++field) {
@@ -187,6 +191,8 @@ bool appendDiscovery(cJSON* const components, const char* const base,
                     }
                 }
             }
+            if (flush && !flush(context, components))
+                return false;
         }
     return true;
 }

@@ -1,5 +1,16 @@
 # Execution Plans
 
+## 2026-12-03 - 0.11.0 czytelny ekran VT100
+
+- [x] Zmiana `diag watch` na grupy LED/PIR, siec/OTA i pomiary/sprzet;
+  kolory stanow, zachowana diagnostyka OTA i I2C, 80x24 znaki.
+- [x] Numer zrodel 0.11.0; zachowac poprzednie lokalne optymalizacje RAM.
+- [x] Uzyskano potwierdzenie; wyslano trzy przykladowe ekrany na COM14 z
+  przerwami 5 s i uzytkownik zaakceptowal je oraz push zrodel.
+- [ ] Po zatwierdzeniu wykonac commit i push samych zrodel, bez tagu, Release,
+  uploadu .bin i OTA; dopiero potem uruchomic check.sh i testy hostowe.
+- [ ] HIL na ESP32: odswiezanie stanow, powrot do konsoli, stos oraz heap.
+
 ## 2026-12-01 - konsola UART plain/VT100 i ekran diagnostyczny
 
 - [x] Zachowac domyslnie spokojna konsole ASCII, bez logow i sekwencji ANSI.
@@ -1190,3 +1201,56 @@ Diagnostyka OTA w WWW/MQTT, logi KEY i opoznien probkowania, podswietlenie
 LCD oraz szybsza LED podczas instalacji. Szczegoly i pozostale HIL:
 [OTA_DIAGNOSTICS_0.10.8.md](docs/OTA_DIAGNOSTICS_0.10.8.md).
 Przyczyna awarii OTA i przyciskow nadal wymaga danych z urzadzenia.
+## 2026-12-02 - optymalizacja RAM i OTA, etapy 1-6
+
+Cel: ograniczyc szczyt RAM, zachowac lokalne sterowanie oraz wszystkie encje.
+Wersja 0.10.9 pozostaje bez zmian; bez publikacji, flashowania i OTA.
+Pomiary hostowe nie sa pomiarami ESP32. Stan poczatkowy: `check.sh` PASS;
+statyczny RAM 96632 B, Discovery 40 encji, JSON 16539/20689 B,
+szczyt cJSON hosta 52806 B w 1517 alokacjach.
+
+- [x] 1. Koordynacja MQTT/OTA: zadanie MQTT zamyka klienta na zadanie OTA i
+  odtwarza go po bledzie; timeout 15 s, apply/clear/disconnect podczas przerwy
+  odrzucane, mutex synchronizuje zmiany konfiguracji. Build PASS; rzeczywiste
+  rozlaczenie, odtworzenie i wyscigi wymagaja testu na ESP32.
+- [x] 2. MQTT RX/TX 4096 B zamiast 8192 B; ESP-MQTT fragmentuje PUBLISH,
+  ale przychodzace komendy musza miescic sie w jednym buforze (OTA URL max 511 B).
+  Oszczednosc nominalna 8192 B dynamicznego RAM; wymagany HIL i test HA.
+- [x] 3. Discovery serializowane po jednym komponencie do jednego JSON;
+  host: 40 encji, JSON 16539/20689 B, szczyt cJSON 2898 B zamiast 52806 B,
+  1517 alokacji, po zwolnieniu 0 B. `check.sh` i test hostowy PASS, HIL
+  pozostaje. Log liczby encji poprawiony z 39 na 40. Proba `after_tree`
+  obejmuje teraz pozostale metadane, nie cale drzewo 40 encji.
+- [x] 4. Bufor HTTP OTA 1024 B; ESP-IDF 6.0.1 ma osobny bufor obrazu
+  o minimum 1024 B, przydzielany po zestawieniu TLS. Nominalnie 3072 B
+  mniej przed TLS i dodatkowo 3072 B mniej po polaczeniu; HIL niewykonany.
+- [x] 5. Bufor debug alokowany przy wlaczeniu i zwalniany po wylaczeniu lub
+  wykryciu wygasniecia sesji przez status; callback logu nie alokuje. Przy
+  braku pamieci wlaczenie jest odrzucane. `check.sh`: PASS, CTest 2/2;
+  statyczny RAM 88440 B, flash 1305473 B. HIL niewykonany. Testy publikacji
+  byly mockami; nie publikowano zadnego firmware.
+- [x] 6. Kazdy bufor tematu 128 B zamiast 160 B (oszczednosc
+  2272 B dla 71 pol, plus 32 B innego bufora); statyczne sprawdzenie granicy
+  dla maksymalnego prefiksu i najdluzszego tematu. Pelny zwarty magazyn
+  nie zostal wdrozony; obecna optymalizacja jest mniejsza niz pierwotnie
+  szacowane 3-7 KB, ale nie wymaga zmiany sposobu adresowania tematow.
+  `check.sh` po zmniejszeniu: PASS, CTest 2/2; statyczny RAM 86152 B.
+- [x] Koncowe `check.sh`: PASS (14 testow skryptow, CTest 2/2, build);
+  statyczny RAM 86240 B, flash 1307553 B. Nie wykonywano uploadu.
+- [ ] HIL: testy MQTT/OTA, Discovery i pomiary RAM wg ponizszej procedury.
+
+Do sprawdzenia na ESP32: zmiana konfiguracji MQTT rownoczesnie z poczatkiem
+OTA, timeout zamykania, zanik sieci i ponowne utworzenie klienta przy OOM.
+Stan po `esp_https_ota_begin` jest probka PO wewnetrznym sprzatnieciu bledu,
+niekoniecznie stanem w chwili nieudanej alokacji. OTA auto najpierw pobiera
+manifest przy dzialajacym MQTT; etap 1 zwalnia klienta przed pobraniem obrazu.
+
+HIL po uzgodnionym wgraniu innej wersji niz 0.10.9: 1) `logs on`, `diag all`,
+zapisac heap, najwiekszy blok, minimum i stosy po starcie i po Discovery;
+sprawdzic 40 encji, SUBACK/PUBACK oraz dlugi prefiks. 2) Wlaczyc i wylaczyc
+debug MQTT, sprawdzic logi, status i heap. 3) Wymusic nieudany HTTPS OTA,
+sprawdzic offline i ponowne polaczenie MQTT oraz lokalne LED/PIR/IR/LCD.
+4) Dopiero przy kontrolowanej aktualizacji zmierzyc `https_begin`, heap i
+blok, sprawdzic hash, restart, rollback i powrot MQTT; ponowic z zanikiem
+brokera i sieci. 5) Sprawdzic rownolegly `mqtt apply` i timeout. Stara wersja
+0.10.6 nie otrzyma tych poprawek, dopoki nie zostanie zaktualizowana.

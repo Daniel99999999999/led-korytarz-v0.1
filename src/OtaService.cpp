@@ -204,6 +204,11 @@ esp_err_t OtaService::setStatusCallback(const StatusCallback callback,
     return ESP_OK;
 }
 
+void OtaService::setNetworkMemoryCallback(NetworkMemoryCallback callback, void* context) noexcept {
+    network_memory_callback_ = callback;
+    network_memory_context_ = context;
+}
+
 OtaService::Status OtaService::status() const noexcept {
     Status snapshot{};
     MutexGuard lock(mutex_);
@@ -335,6 +340,22 @@ void OtaService::recordFailureMemory() noexcept {
 
 esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     stack_monitor::Scope stack_sample(stack_monitor::Task::ota, kTaskStackSize);
+    struct ResumeNetwork final {
+        NetworkMemoryCallback callback;
+        void* context;
+        ~ResumeNetwork() {
+            if (callback != nullptr)
+                static_cast<void>(callback(context, false));
+        }
+    };
+    if (network_memory_callback_ != nullptr) {
+        const esp_err_t release = network_memory_callback_(network_memory_context_, true);
+        if (release != ESP_OK) {
+            static_cast<void>(network_memory_callback_(network_memory_context_, false));
+            return release;
+        }
+    }
+    ResumeNetwork resume{network_memory_callback_, network_memory_context_};
     {
         MutexGuard lock(mutex_);
         if (lock.locked()) {
@@ -356,7 +377,7 @@ esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     http_config.crt_bundle_attach = esp_crt_bundle_attach;
     http_config.timeout_ms = static_cast<int>(kHttpTimeoutMs);
     http_config.keep_alive_enable = true;
-    http_config.buffer_size = 4'096;
+    http_config.buffer_size = 1'024;
     http_config.buffer_size_tx = 1'024;
 
     esp_https_ota_config_t ota_config{};
@@ -367,6 +388,7 @@ esp_err_t OtaService::performUpdate(const Request& request) noexcept {
     recordStage("https_begin");
     esp_err_t result = esp_https_ota_begin(&ota_config, &ota_handle);
     if (result != ESP_OK) {
+        recordFailureMemory();
         return result;
     }
 

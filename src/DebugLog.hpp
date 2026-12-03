@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdarg>
+#include <memory>
 
 class DebugLog final {
   public:
@@ -36,7 +37,7 @@ class DebugLog final {
   private:
     static int output(const char* format, va_list args);
     int capture(const char* format, va_list args) noexcept;
-    DebugBuffer buffer_{};
+    std::unique_ptr<DebugBuffer> buffer_{};
 #if !defined(ESP_PLATFORM) || LED_CONTROLLER_WEB_DIAGNOSTICS_ENABLED
     WebLogBuffer web_buffer_{};
 #endif

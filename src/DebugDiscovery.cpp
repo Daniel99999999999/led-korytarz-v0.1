@@ -3,7 +3,8 @@
 #include <array>
 #include <cstdio>
 namespace debug_discovery {
-bool append(cJSON* components, const char* base, const char* device_id) noexcept {
+bool append(cJSON* components, const char* base, const char* device_id,
+            bool (*flush)(void*, cJSON*) noexcept, void* context) noexcept {
     if (!components || !base || !device_id) {
         return false;
     }
@@ -45,6 +46,8 @@ bool append(cJSON* components, const char* base, const char* device_id) noexcept
                        !cJSON_AddStringToObject(item, "state_class", "measurement"))) {
             return false;
         }
+        if (flush && !flush(context, components))
+            return false;
     }
     std::array<char, 160> topic{};
     std::array<char, 80> id{};
@@ -62,6 +65,6 @@ bool append(cJSON* components, const char* base, const char* device_id) noexcept
         !cJSON_AddStringToObject(item, "json_attributes_topic", topic.data()) ||
         !cJSON_AddStringToObject(item, "value_template", "{{ value_json.level }}"))
         return false;
-    return true;
+    return !flush || flush(context, components);
 }
 } // namespace debug_discovery

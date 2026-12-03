@@ -14,7 +14,9 @@ PlatformIO i proste terminale. MQTT i lokalne sterowanie dzialaja niezaleznie.
 | `diag all` | Jednorazowa migawka; czysci ekran tylko w trybie VT100. |
 | `diag watch` | Staly ekran VT100 z aktualizacjami raz na sekunde. |
 
-`diag watch` pokazuje stany LED i PIR, Wi-Fi, MQTT/Discovery, INA228,
+`diag watch` grupuje stany LED i PIR, Wi-Fi/MQTT/OTA oraz pomiary i sprzet.
+Kolory wyrozniaja stany kanalow, PIR i sieci oraz bledy OTA. Wymaga terminala
+VT100 o co najmniej 80 kolumnach i 24 wierszach. Pokazuje rowniez INA228,
 DS18B20, OTA, heap oraz diagnostyke I2C/LCD/DS1307. Wiersze bez zmian nie sa
 drukowane ponownie. Ekran miesci sie w 80 kolumnach. Podczas tego widoku
 surowe logi UART sa wstrzymane;
@@ -40,5 +42,5 @@ ustawieniom. Po restarcie powraca tryb `plain` i `logs off`.
    30 minutach; nastepnie zmierzyc `diag stacks` oraz heap przed i po.
 6. Wykonac `term plain` i sprawdzic, ze dalsze logi nie zawieraja ANSI.
 
-Numer zrodel: 0.10.9. To nie jest wydanie OTA; zrodla mozna wypchnac bez
+Numer zrodel: 0.11.0. To nie jest wydanie OTA; zrodla mozna wypchnac bez
 taga. Nie uruchamiac profilu Upload OTA bez zgody.

@@ -46,6 +46,7 @@ class OtaService final {
     };
 
     using StatusCallback = void (*)(void* context, const Status& status) noexcept;
+    using NetworkMemoryCallback = esp_err_t (*)(void* context, bool release) noexcept;
 
     explicit OtaService(WifiService& wifi) noexcept : wifi_(wifi) {}
 
@@ -55,6 +56,7 @@ class OtaService final {
     esp_err_t beginLocalUpdate() noexcept;
     void finishLocalUpdate(esp_err_t result, const char* version) noexcept;
     esp_err_t setStatusCallback(StatusCallback callback, void* context) noexcept;
+    void setNetworkMemoryCallback(NetworkMemoryCallback callback, void* context) noexcept;
 
     [[nodiscard]] bool isUpdating() const noexcept {
         return updating_.load(std::memory_order_acquire);
@@ -106,6 +108,8 @@ class OtaService final {
     Status status_{};
     StatusCallback status_callback_{nullptr};
     void* status_callback_context_{nullptr};
+    NetworkMemoryCallback network_memory_callback_{nullptr};
+    void* network_memory_context_{nullptr};
     std::atomic<bool> request_in_flight_{false};
     std::atomic<bool> updating_{false};
     bool validation_pending_{false};

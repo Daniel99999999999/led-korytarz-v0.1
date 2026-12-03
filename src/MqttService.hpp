@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DeviceIdentity.hpp"
 #include "FeatureConfig.hpp"
 #include "LocalControlConfig.hpp"
 #include "MqttDiscoveryPayload.hpp"
@@ -157,9 +158,13 @@ class MqttService final {
     static constexpr std::uint32_t kPublishRetryIntervalMs = 500;
     static constexpr std::uint32_t kServiceTaskStackSize = 6'144;
     static constexpr UBaseType_t kServiceTaskPriority = 3;
-    static constexpr std::size_t kTopicLength = 160;
+    static constexpr std::size_t kTopicLength = 128;
+    static_assert(kTopicLength >= kMaxTopicPrefixLength + 1U +
+                                      (sizeof(device_identity::kDeviceIdPrefix) - 1U) + 1U + 12U +
+                                      sizeof("/temperature/enclosure/availability"),
+                  "MQTT topic buffer must hold the longest supported topic");
     static constexpr std::size_t kDiscoveryPayloadLength = mqtt_discovery::kPayloadCapacity;
-    static constexpr std::size_t kMqttBufferLength = 8'192;
+    static constexpr std::size_t kMqttBufferLength = 4'096;
     static constexpr std::uint64_t kOutboxLimit = 32'768;
 
     struct RuntimeConfig {
@@ -214,6 +219,7 @@ class MqttService final {
     static void eventHandler(void* context, esp_event_base_t event_base, std::int32_t event_id,
                              void* event_data) noexcept;
     static void otaStatusCallback(void* context, const OtaService::Status& status) noexcept;
+    static esp_err_t otaMemoryCallback(void* context, bool release) noexcept;
 
     void handleEvent(esp_mqtt_event_handle_t event) noexcept;
     void handleData(const esp_mqtt_event_t& event) noexcept;
@@ -256,6 +262,8 @@ class MqttService final {
     mutable SemaphoreHandle_t mutex_{nullptr};
     StaticSemaphore_t client_mutex_storage_{};
     SemaphoreHandle_t client_mutex_{nullptr};
+    StaticSemaphore_t lifecycle_mutex_storage_{};
+    SemaphoreHandle_t lifecycle_mutex_{nullptr};
     StaticQueue_t snapshot_queue_storage_{};
     std::array<std::uint8_t, sizeof(Snapshot)> snapshot_queue_buffer_{};
     QueueHandle_t snapshot_queue_{nullptr};
@@ -287,6 +295,10 @@ class MqttService final {
     TickType_t start_retry_tick_{0};
     std::atomic<esp_mqtt_client_handle_t> active_client_{nullptr};
     std::atomic<bool> connected_{false};
+    std::atomic<bool> ota_pause_requested_{false};
+    std::atomic<bool> ota_pause_complete_{false};
+    std::atomic<esp_err_t> ota_pause_result_{ESP_OK};
+    std::atomic<bool> ota_restore_client_{false};
     std::atomic<bool> synchronization_requested_{false};
     std::atomic<std::uint32_t> connection_generation_{0};
     std::atomic<int> last_suback_id_{0};

@@ -19,8 +19,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "sdkconfig.h"
 #include "linenoise/linenoise.h"
+#include "sdkconfig.h"
 
 #include <array>
 #include <cerrno>
@@ -116,11 +116,26 @@ void printRom(const std::uint64_t rom_id) noexcept {
 }
 #endif
 
-void writeWatchRow(std::array<std::uint32_t, 18>& hashes, const unsigned row,
+void writeWatchRow(std::array<std::uint32_t, 25>& hashes, const unsigned row,
                    const char* const text) noexcept {
     const std::uint32_t hash = terminal_ui::lineHash(text);
     if (hashes[row] != hash) {
-        std::printf("\x1b[%u;1H%s\x1b[K", row, text);
+        std::printf("\x1b[%u;1H", row);
+        unsigned columns = 0;
+        for (const char* cursor = text; *cursor != '\0' && columns < 79U; ++cursor) {
+            if (*cursor == '\x1b' && cursor[1] == '[') {
+                std::putchar(*cursor++);
+                std::putchar(*cursor);
+                while (cursor[1] != '\0' && cursor[1] != 'm')
+                    std::putchar(*++cursor);
+                if (cursor[1] == 'm')
+                    std::putchar(*++cursor);
+            } else {
+                std::putchar(*cursor);
+                ++columns;
+            }
+        }
+        std::printf("\x1b[0m\x1b[K");
         hashes[row] = hash;
     }
 }
@@ -407,16 +422,15 @@ int ServiceConsole::handleDiagWatch() noexcept {
     auto& logger = DebugLog::instance();
     const bool previous_logs = logger.uartEnabled();
     logger.setUartEnabled(false);
-    std::array<std::uint32_t, 18> hashes{};
+    std::array<std::uint32_t, 25> hashes{};
     std::printf("\x1b[?1049h\x1b[?25l\x1b[2J");
     constexpr unsigned kMaximumSeconds = 30U * 60U;
     for (unsigned elapsed = 0; elapsed < kMaximumSeconds; ++elapsed) {
         renderWatchRows(hashes);
         std::fflush(stdout);
         std::uint8_t input = 0;
-        const int received = uart_read_bytes(
-            static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM), &input, 1,
-            pdMS_TO_TICKS(1'000));
+        const int received = uart_read_bytes(static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM),
+                                             &input, 1, pdMS_TO_TICKS(1'000));
         if (received < 0 ||
             (received == 1 && (input == 'q' || input == 'Q' || input == 3U || input == 27U))) {
             break;
@@ -428,11 +442,22 @@ int ServiceConsole::handleDiagWatch() noexcept {
     return 0;
 }
 
-void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) const noexcept {
-    char line[80]{};
-    std::snprintf(line, sizeof(line), "STEROWNIK LED  %s  |  DIAGNOSTYKA",
-                  esp_app_get_description()->version);
+void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 25>& hashes) const noexcept {
+    char line[160]{};
+    std::snprintf(
+        line, sizeof(line),
+        "\x1b[1;36m STEROWNIK LED | DIAGNOSTYKA                                  v%s\x1b[0m",
+        esp_app_get_description()->version);
     writeWatchRow(hashes, 1, line);
+    writeWatchRow(hashes, 2,
+                  " =====================================================================");
+    writeWatchRow(hashes, 3, " \x1b[1;37mKANALY LED\x1b[0m");
+    writeWatchRow(hashes, 7,
+                  " ---------------------------------------------------------------------");
+    writeWatchRow(hashes, 8, " \x1b[1;37mSIEC I AKTUALIZACJA\x1b[0m");
+    writeWatchRow(hashes, 15,
+                  " ---------------------------------------------------------------------");
+    writeWatchRow(hashes, 16, " \x1b[1;37mPOMIARY I SPRZET\x1b[0m");
     std::snprintf(
         line, sizeof(line), "Czas %lu s | heap %lu B | blok %lu B | minimum %lu B",
         static_cast<unsigned long>(esp_timer_get_time() / 1'000'000),
@@ -441,24 +466,28 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
         static_cast<unsigned long>(
             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-    writeWatchRow(hashes, 2, line);
+    writeWatchRow(hashes, 22, line);
 
     WifiService::Status wifi{};
     if (wifi_service_.tryGetStatus(wifi)) {
-        std::snprintf(line, sizeof(line), "Wi-Fi: %s | IP %s | RSSI %d dBm", stateName(wifi.state),
-                      shownOrDash(wifi.ip.data()), static_cast<int>(wifi.rssi_dbm));
+        std::snprintf(line, sizeof(line), "   Wi-Fi  %s%s\x1b[0m | IP %s | RSSI %d dBm",
+                      wifi.state == WifiService::State::connected ? "\x1b[92m" : "\x1b[93m",
+                      stateName(wifi.state), shownOrDash(wifi.ip.data()),
+                      static_cast<int>(wifi.rssi_dbm));
     } else {
         std::snprintf(line, sizeof(line), "Wi-Fi: status zajety");
     }
-    writeWatchRow(hashes, 3, line);
+    writeWatchRow(hashes, 9, line);
 
     MqttService::Status mqtt{};
     if (mqtt_service_.tryGetStatus(mqtt)) {
-        std::snprintf(line, sizeof(line), "MQTT: %s | polaczenia %lu | outbox %lu B | backlog %s",
+        std::snprintf(line, sizeof(line),
+                      "   MQTT   %s%s\x1b[0m | polaczenia %lu | outbox %lu B | backlog %s",
+                      mqtt.state == MqttService::State::connected ? "\x1b[92m" : "\x1b[93m",
                       mqttStateName(mqtt.state), static_cast<unsigned long>(mqtt.connect_count),
                       static_cast<unsigned long>(mqtt.outbox_bytes),
                       mqtt.publish_backlog ? "tak" : "nie");
-        writeWatchRow(hashes, 4, line);
+        writeWatchRow(hashes, 10, line);
         std::snprintf(line, sizeof(line), "Sync: SUBACK %u/%u | Discovery %s | %lu B | %s",
                       static_cast<unsigned>(mqtt.subscriptions_done),
                       static_cast<unsigned>(mqtt.subscriptions_total),
@@ -467,31 +496,32 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
                       static_cast<unsigned long>(mqtt.discovery_payload_bytes),
                       MqttService::syncErrorName(mqtt.last_sync_error));
     } else {
-        writeWatchRow(hashes, 4, "MQTT: status zajety");
+        writeWatchRow(hashes, 10, "MQTT: status zajety");
         std::snprintf(line, sizeof(line), "Sync: status zajety");
     }
-    writeWatchRow(hashes, 5, line);
+    writeWatchRow(hashes, 11, line);
 
     MqttService::Snapshot snapshot{};
     if (mqtt_service_.tryGetSnapshot(snapshot)) {
-        std::snprintf(line, sizeof(line), "LED 1:%s %u%%  2:%s %u%%  3:%s %u%%",
-                      snapshot.channels[0].on ? "ON" : "OFF",
+        std::snprintf(line, sizeof(line),
+                      "   1  %s%3u%%\x1b[0m    2  %s%3u%%\x1b[0m    3  %s%3u%%\x1b[0m",
+                      snapshot.channels[0].on ? "\x1b[92mWL.  " : "\x1b[37mWYL. ",
                       static_cast<unsigned>(snapshot.channels[0].brightness_percent),
-                      snapshot.channels[1].on ? "ON" : "OFF",
+                      snapshot.channels[1].on ? "\x1b[92mWL.  " : "\x1b[37mWYL. ",
                       static_cast<unsigned>(snapshot.channels[1].brightness_percent),
-                      snapshot.channels[2].on ? "ON" : "OFF",
+                      snapshot.channels[2].on ? "\x1b[92mWL.  " : "\x1b[37mWYL. ",
                       static_cast<unsigned>(snapshot.channels[2].brightness_percent));
-        writeWatchRow(hashes, 6, line);
-        std::snprintf(line, sizeof(line), "LED 4:%s %u%%  5:%s %u%%",
-                      snapshot.channels[3].on ? "ON" : "OFF",
+        writeWatchRow(hashes, 4, line);
+        std::snprintf(line, sizeof(line), "   4  %s%3u%%\x1b[0m    5  %s%3u%%\x1b[0m",
+                      snapshot.channels[3].on ? "\x1b[92mWL.  " : "\x1b[37mWYL. ",
                       static_cast<unsigned>(snapshot.channels[3].brightness_percent),
-                      snapshot.channels[4].on ? "ON" : "OFF",
+                      snapshot.channels[4].on ? "\x1b[92mWL.  " : "\x1b[37mWYL. ",
                       static_cast<unsigned>(snapshot.channels[4].brightness_percent));
-        writeWatchRow(hashes, 7, line);
-        std::snprintf(line, sizeof(line), "PIR 1:%s  2:%s",
-                      snapshot.pir_inputs[0].active ? "ruch" : "spoczynek",
-                      snapshot.pir_inputs[1].active ? "ruch" : "spoczynek");
-        writeWatchRow(hashes, 8, line);
+        writeWatchRow(hashes, 5, line);
+        std::snprintf(line, sizeof(line), "   PIR 1: %s\x1b[0m     PIR 2: %s\x1b[0m",
+                      snapshot.pir_inputs[0].active ? "\x1b[93mRUCH" : "\x1b[92mspoczynek",
+                      snapshot.pir_inputs[1].active ? "\x1b[93mRUCH" : "\x1b[92mspoczynek");
+        writeWatchRow(hashes, 6, line);
 #if LED_CONTROLLER_INA228_ENABLED
         if (snapshot.ina228.valid) {
             std::snprintf(line, sizeof(line), "INA228: %ld mA | %lu mV | %lu mW",
@@ -501,9 +531,9 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
         } else {
             std::snprintf(line, sizeof(line), "INA228: pomiar niedostepny");
         }
-        writeWatchRow(hashes, 9, line);
+        writeWatchRow(hashes, 17, line);
 #else
-        writeWatchRow(hashes, 9, "INA228: wylaczony w kompilacji");
+        writeWatchRow(hashes, 17, "INA228: wylaczony w kompilacji");
 #endif
 #if LED_CONTROLLER_DS18B20_ENABLED
         const auto& enclosure =
@@ -526,12 +556,12 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
         }
         std::snprintf(line, sizeof(line), "DS18B20: obudowa %s | radiator %s", enclosure_text,
                       radiator_text);
-        writeWatchRow(hashes, 10, line);
+        writeWatchRow(hashes, 18, line);
 #else
-        writeWatchRow(hashes, 10, "DS18B20: wylaczony w kompilacji");
+        writeWatchRow(hashes, 18, "DS18B20: wylaczony w kompilacji");
 #endif
     } else {
-        for (unsigned row = 6; row <= 10; ++row) {
+        for (unsigned row : {4U, 5U, 6U, 17U, 18U}) {
             writeWatchRow(hashes, row, "Stan LED/PIR/czujnikow: status zajety");
         }
     }
@@ -542,22 +572,23 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
                       OtaService::stateName(ota.state), static_cast<unsigned>(ota.progress_percent),
                       shownOrDash(ota.stage.data()), ota.current_version.data(),
                       shownOrDash(ota.candidate_version.data()));
-        writeWatchRow(hashes, 11, line);
-        std::snprintf(line, sizeof(line), "OTA blad: %s | HTTP %d | TLS %d | auto %s",
-                      esp_err_to_name(ota.last_error), ota.http_status, ota.tls_error,
-                      esp_err_to_name(ota.auto_error));
         writeWatchRow(hashes, 12, line);
+        std::snprintf(
+            line, sizeof(line), "OTA blad: %s%.20s\x1b[0m | HTTP %d | TLS %d | auto %.20s",
+            ota.last_error == ESP_OK ? "\x1b[92m" : "\x1b[91m", esp_err_to_name(ota.last_error),
+            ota.http_status, ota.tls_error, esp_err_to_name(ota.auto_error));
+        writeWatchRow(hashes, 13, line);
         std::snprintf(line, sizeof(line), "OTA heap: %lu B | blok %lu B | przed abort %lu/%lu B",
                       static_cast<unsigned long>(ota.free_heap),
                       static_cast<unsigned long>(ota.largest_block),
                       static_cast<unsigned long>(ota.failure_free_heap),
                       static_cast<unsigned long>(ota.failure_largest_block));
     } else {
-        writeWatchRow(hashes, 11, "OTA: status zajety");
-        writeWatchRow(hashes, 12, "OTA blad: status zajety");
+        writeWatchRow(hashes, 12, "OTA: status zajety");
+        writeWatchRow(hashes, 13, "OTA blad: status zajety");
         std::snprintf(line, sizeof(line), "OTA heap: status zajety");
     }
-    writeWatchRow(hashes, 13, line);
+    writeWatchRow(hashes, 14, line);
 
     HardwareDiagnostics hardware{};
     if (led_controller_.tryGetHardwareDiagnostics(hardware) && hardware.sampled) {
@@ -565,26 +596,27 @@ void ServiceConsole::renderWatchRows(std::array<std::uint32_t, 18>& hashes) cons
                       hardware.bus_initialized ? "gotowe" : "brak",
                       static_cast<unsigned long>(hardware.bus_recoveries),
                       esp_err_to_name(static_cast<esp_err_t>(hardware.bus_recovery_error)));
-        writeWatchRow(hashes, 14, line);
+        writeWatchRow(hashes, 19, line);
         std::snprintf(line, sizeof(line), "LCD: %s | I/O %s | blad %s | ramki %lu",
                       hardware.lcd_ready ? "gotowy" : "brak",
                       hardware.lcd_io.responding ? "OK" : "brak",
                       esp_err_to_name(static_cast<esp_err_t>(hardware.lcd_error)),
                       static_cast<unsigned long>(hardware.frames));
-        writeWatchRow(hashes, 15, line);
+        writeWatchRow(hashes, 20, line);
         std::snprintf(line, sizeof(line), "DS1307: %s | etap %s | blad %s",
-                      hardware.nvram.enabled
-                          ? (hardware.nvram.io.responding ? "odpowiada" : "brak")
-                          : "wylaczony",
+                      hardware.nvram.enabled ? (hardware.nvram.io.responding ? "odpowiada" : "brak")
+                                             : "wylaczony",
                       nvramOperationName(hardware.nvram.failed_operation),
                       esp_err_to_name(static_cast<esp_err_t>(hardware.nvram.last_error)));
-        writeWatchRow(hashes, 16, line);
+        writeWatchRow(hashes, 21, line);
     } else {
-        for (unsigned row = 14; row <= 16; ++row) {
+        for (unsigned row = 19; row <= 21; ++row) {
             writeWatchRow(hashes, row, "I2C/LCD/DS1307: status zajety lub niedostepny");
         }
     }
-    writeWatchRow(hashes, 17, "q / Esc / Ctrl-C: wyjscie | automatyczny powrot po 30 minutach");
+    writeWatchRow(hashes, 23,
+                  " =====================================================================");
+    writeWatchRow(hashes, 24, " q / Esc / Ctrl-C: wyjscie | automatyczny powrot po 30 minutach");
 }
 
 void ServiceConsole::printDiagStatus() const noexcept {

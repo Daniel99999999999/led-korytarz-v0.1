@@ -48,7 +48,7 @@ class ServiceConsole final {
     int handleDiagCommand(int argc, char** argv) noexcept;
     int handleTermCommand(int argc, char** argv) noexcept;
     int handleDiagWatch() noexcept;
-    void renderWatchRows(std::array<std::uint32_t, 18>& hashes) const noexcept;
+    void renderWatchRows(std::array<std::uint32_t, 25>& hashes) const noexcept;
     void printDiagHeading(const char* title) const noexcept;
     void printDiagStatus() const noexcept;
     void printDiagOta() const noexcept;

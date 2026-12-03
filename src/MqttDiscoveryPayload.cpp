@@ -79,6 +79,80 @@ void observe(StageObserver observer, void* context, Stage stage) noexcept {
     if (observer != nullptr)
         observer(stage, context);
 }
+
+class ComponentWriter final {
+  public:
+    ComponentWriter(char* output, std::size_t capacity, Result& result) noexcept
+        : output_(output), capacity_(capacity), result_(result) {
+        constexpr char prefix[] = "{\"cmps\":{";
+        if (capacity_ >= sizeof(prefix)) {
+            std::memcpy(output_, prefix, sizeof(prefix));
+            position_ = sizeof(prefix) - 1U;
+        } else {
+            failed_ = true;
+        }
+    }
+    ~ComponentWriter() {
+        if (result_.failure != Failure::none) {
+            output_[0] = '\0';
+        }
+    }
+    static bool flush(void* context, cJSON* components) noexcept {
+        return static_cast<ComponentWriter*>(context)->append(components);
+    }
+    bool append(cJSON* components) noexcept {
+        if (failed_ || components == nullptr || components->child == nullptr)
+            return false;
+        if (!first_) {
+            if (position_ + 1U >= capacity_)
+                return !(failed_ = true);
+            output_[position_++] = ',';
+        }
+        if (!cJSON_PrintPreallocated(components, output_ + position_,
+                                     static_cast<int>(capacity_ - position_), false))
+            return !(failed_ = true);
+        const auto length = std::strlen(output_ + position_);
+        if (length < 2U)
+            return !(failed_ = true);
+        std::memmove(output_ + position_, output_ + position_ + 1U, length - 2U);
+        position_ += length - 2U;
+        output_[position_] = '\0';
+        first_ = false;
+        while (components->child != nullptr)
+            cJSON_DeleteItemFromObjectCaseSensitive(components, components->child->string);
+        return true;
+    }
+    bool finish(cJSON* root) noexcept {
+        if (failed_ || position_ + 2U >= capacity_)
+            return !(failed_ = true);
+        output_[position_++] = '}';
+        output_[position_++] = ',';
+        cJSON_DeleteItemFromObjectCaseSensitive(root, "cmps");
+        if (!cJSON_PrintPreallocated(root, output_ + position_,
+                                     static_cast<int>(capacity_ - position_), false))
+            return !(failed_ = true);
+        const auto length = std::strlen(output_ + position_);
+        if (length < 2U)
+            return !(failed_ = true);
+        std::memmove(output_ + position_, output_ + position_ + 1U, length);
+        position_ += length - 1U;
+        return true;
+    }
+    std::size_t size() const noexcept {
+        return position_;
+    }
+    bool failed() const noexcept {
+        return failed_;
+    }
+
+  private:
+    char* output_;
+    std::size_t capacity_;
+    Result& result_;
+    std::size_t position_{0};
+    bool first_{true};
+    bool failed_{false};
+};
 } // namespace
 
 Result build(const Topics& topics, const char* device_id, const char* version, char* output,
@@ -89,6 +163,7 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
         return result;
     }
     output[0] = '\0';
+    ComponentWriter writer(output, capacity, result);
     observe(observer, observer_context, Stage::before_tree);
     ReleaseObserver release_observer(observer, observer_context);
     JsonOwner root(cJSON_CreateObject());
@@ -102,11 +177,19 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
         return result;
 
     result.failure = Failure::local;
-    if (!local_control::appendDiscovery(components, topics.base, device_id))
+    if (!local_control::appendDiscovery(components, topics.base, device_id, ComponentWriter::flush,
+                                        &writer)) {
+        if (writer.failed())
+            result.failure = Failure::buffer;
         return result;
+    }
     result.failure = Failure::debug;
-    if (!debug_discovery::append(components, topics.base, device_id))
+    if (!debug_discovery::append(components, topics.base, device_id, ComponentWriter::flush,
+                                 &writer)) {
+        if (writer.failed())
+            result.failure = Failure::buffer;
         return result;
+    }
 
     result.failure = Failure::component;
     const std::array<const char*, 1> device_availability{{topics.availability}};
@@ -157,6 +240,10 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
             !addBool(component, "transition", true) || !addBool(component, "flash", false) ||
             !addString(component, "icon", "mdi:lightbulb"))
             return result;
+        if (!writer.append(components)) {
+            result.failure = Failure::buffer;
+            return result;
+        }
     }
 
     for (std::size_t index = 0; index < topics.pir_state.size(); ++index) {
@@ -180,6 +267,10 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
             !addString(component, "payload_off", "OFF") ||
             !addString(component, "device_class", "motion"))
             return result;
+        if (!writer.append(components)) {
+            result.failure = Failure::buffer;
+            return result;
+        }
     }
 
     std::array<char, 64> ota_unique_id{};
@@ -197,6 +288,10 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
         !addString(ota_component, "entity_category", "diagnostic") ||
         !addString(ota_component, "icon", "mdi:update"))
         return result;
+    if (!writer.append(components)) {
+        result.failure = Failure::buffer;
+        return result;
+    }
 
 #if LED_CONTROLLER_INA228_ENABLED
     struct SensorDefinition final {
@@ -244,6 +339,10 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
             {topics.availability, topics.ina228_availability}};
         if (!addAvailabilityList(component, sensor_availability, "all"))
             return result;
+        if (!writer.append(components)) {
+            result.failure = Failure::buffer;
+            return result;
+        }
     }
 #endif
 
@@ -283,19 +382,22 @@ Result build(const Topics& topics, const char* device_id, const char* version, c
             {topics.availability, topics.temperature_availability[index]}};
         if (!addAvailabilityList(component, sensor_availability, "all"))
             return result;
+        if (!writer.append(components)) {
+            result.failure = Failure::buffer;
+            return result;
+        }
     }
 #endif
 
     observe(observer, observer_context, Stage::after_tree);
     result.failure = Failure::buffer;
-    const bool serialized =
-        cJSON_PrintPreallocated(root.get(), output, static_cast<int>(capacity), false);
+    const bool serialized = writer.finish(root.get());
     observe(observer, observer_context, Stage::after_serialization);
     if (!serialized) {
         output[0] = '\0';
         return result;
     }
-    result.bytes = std::strlen(output);
+    result.bytes = writer.size();
     result.failure = Failure::none;
     return result;
 }

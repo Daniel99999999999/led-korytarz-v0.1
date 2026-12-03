@@ -158,9 +158,11 @@ esp_err_t MqttService::initialize() noexcept {
 
     mutex_ = xSemaphoreCreateMutexStatic(&mutex_storage_);
     client_mutex_ = xSemaphoreCreateMutexStatic(&client_mutex_storage_);
+    lifecycle_mutex_ = xSemaphoreCreateMutexStatic(&lifecycle_mutex_storage_);
     snapshot_queue_ = xQueueCreateStatic(1, sizeof(Snapshot), snapshot_queue_buffer_.data(),
                                          &snapshot_queue_storage_);
-    if ((mutex_ == nullptr) || (client_mutex_ == nullptr) || (snapshot_queue_ == nullptr)) {
+    if ((mutex_ == nullptr) || (client_mutex_ == nullptr) || (lifecycle_mutex_ == nullptr) ||
+        (snapshot_queue_ == nullptr)) {
         return ESP_ERR_NO_MEM;
     }
     const esp_err_t hook_result = heap_caps_register_failed_alloc_callback(failedAllocationHook);
@@ -197,6 +199,7 @@ esp_err_t MqttService::initialize() noexcept {
     }
 
     initialized_ = true;
+    ota_service_.setNetworkMemoryCallback(otaMemoryCallback, this);
     const esp_err_t ota_callback_result = ota_service_.setStatusCallback(otaStatusCallback, this);
     if (ota_callback_result != ESP_OK) {
         ESP_LOGW(kTag, "Status OTA nie bedzie publikowany: %s",
@@ -317,9 +320,13 @@ esp_err_t MqttService::setDiscoveryPrefix(const char* const prefix) noexcept {
 }
 
 esp_err_t MqttService::apply() noexcept {
-    if (!started_) {
+    MutexGuard lifecycle(lifecycle_mutex_);
+    if (!lifecycle.locked())
+        return ESP_ERR_INVALID_STATE;
+    if (!started_ || ota_pause_requested_.load(std::memory_order_acquire)) {
         return ESP_ERR_INVALID_STATE;
     }
+    ota_restore_client_ = false;
 
     RuntimeConfig requested{};
     {
@@ -376,6 +383,8 @@ esp_err_t MqttService::apply() noexcept {
              static_cast<unsigned long>(kNetworkTimeoutMs));
     secureZero(&requested, sizeof(requested));
     result = createClient();
+    if (result != ESP_OK && ota_pause_requested_.load(std::memory_order_acquire))
+        ota_restore_client_ = true;
     ESP_LOGI(kTag, "Przygotowanie klienta MQTT: %s (start odroczony do GOT_IP)",
              esp_err_to_name(result));
     if (result != ESP_OK) {
@@ -388,6 +397,12 @@ esp_err_t MqttService::apply() noexcept {
 }
 
 esp_err_t MqttService::disconnect() noexcept {
+    MutexGuard lifecycle(lifecycle_mutex_);
+    if (!lifecycle.locked())
+        return ESP_ERR_INVALID_STATE;
+    if (ota_pause_requested_.load(std::memory_order_acquire))
+        return ESP_ERR_INVALID_STATE;
+    ota_restore_client_ = false;
     const esp_err_t result = stopClient(true);
     MutexGuard lock(mutex_);
     if (lock.locked()) {
@@ -397,6 +412,12 @@ esp_err_t MqttService::disconnect() noexcept {
 }
 
 esp_err_t MqttService::clear() noexcept {
+    MutexGuard lifecycle(lifecycle_mutex_);
+    if (!lifecycle.locked())
+        return ESP_ERR_INVALID_STATE;
+    if (ota_pause_requested_.load(std::memory_order_acquire))
+        return ESP_ERR_INVALID_STATE;
+    ota_restore_client_ = false;
     const esp_err_t stop_result = stopClient(true);
 
     MutexGuard lock(mutex_);
@@ -533,6 +554,38 @@ void MqttService::taskEntry(void* const context) noexcept {
     for (;;) {
         stack_monitor::sample(stack_monitor::Task::mqtt_service, kServiceTaskStackSize);
         static_cast<void>(ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200)));
+        if (ota_pause_requested_.load(std::memory_order_acquire)) {
+            MutexGuard lifecycle(lifecycle_mutex_);
+            if (!lifecycle.locked() || !ota_pause_requested_.load(std::memory_order_acquire))
+                continue;
+            if (!ota_pause_complete_.load(std::memory_order_acquire)) {
+                ota_restore_client_ = ota_restore_client_ ||
+                                      active_client_.load(std::memory_order_acquire) != nullptr;
+                const esp_err_t result = stopClient(true);
+                ota_pause_result_.store(result, std::memory_order_release);
+                ota_pause_complete_.store(true, std::memory_order_release);
+            }
+            continue;
+        }
+        if (ota_pause_complete_.exchange(false, std::memory_order_acq_rel) && ota_restore_client_) {
+            MutexGuard lifecycle(lifecycle_mutex_);
+            const esp_err_t result = createClient();
+            if (result != ESP_OK) {
+                ESP_LOGE(kTag, "MQTT po OTA: nie udalo sie odtworzyc klienta: %s",
+                         esp_err_to_name(result));
+            } else {
+                ota_restore_client_ = false;
+            }
+        }
+        if (ota_restore_client_) {
+            MutexGuard lifecycle(lifecycle_mutex_);
+            if (createClient() == ESP_OK)
+                ota_restore_client_ = false;
+            else {
+                vTaskDelay(pdMS_TO_TICKS(kReconnectIntervalMs));
+                continue;
+            }
+        }
         startClientWhenNetworkReady();
         if (!connected_.load(std::memory_order_acquire)) {
             continue;
@@ -602,6 +655,31 @@ void MqttService::otaStatusCallback(void* const context,
     if ((service != nullptr) && (service->task_handle_ != nullptr)) {
         static_cast<void>(xTaskNotifyGive(service->task_handle_));
     }
+}
+
+esp_err_t MqttService::otaMemoryCallback(void* const context, const bool release) noexcept {
+    auto* const service = static_cast<MqttService*>(context);
+    if (service == nullptr || service->task_handle_ == nullptr)
+        return ESP_OK;
+    if (release) {
+        const TickType_t start = xTaskGetTickCount();
+        while (service->ota_pause_complete_.load(std::memory_order_acquire)) {
+            if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(15'000))
+                return ESP_ERR_TIMEOUT;
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
+    service->ota_pause_requested_.store(release, std::memory_order_release);
+    static_cast<void>(xTaskNotifyGive(service->task_handle_));
+    if (!release)
+        return ESP_OK;
+    const TickType_t start = xTaskGetTickCount();
+    while (!service->ota_pause_complete_.load(std::memory_order_acquire)) {
+        if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(15'000))
+            return ESP_ERR_TIMEOUT;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return service->ota_pause_result_.load(std::memory_order_acquire);
 }
 
 void MqttService::handleEvent(const esp_mqtt_event_handle_t event) noexcept {
@@ -1322,7 +1400,7 @@ int MqttService::publishDiscovery(const esp_mqtt_client_handle_t client) noexcep
         sensor_count += 2U;
 #endif
         ESP_LOGI(kTag, "Home Assistant Discovery: %u encji (5 LED, 2 PIR, %u pomiarow)",
-                 32U + sensor_count, sensor_count);
+                 33U + sensor_count, sensor_count);
     } else {
         MutexGuard lock(mutex_);
         if (lock.locked()) {
@@ -1387,6 +1465,7 @@ esp_err_t MqttService::stopClient(const bool publish_offline) noexcept {
     {
         MutexGuard lock(mutex_);
         if (lock.locked()) {
+            status_.state = status_.configuration_ready ? State::disconnected : State::unconfigured;
             status_.birth_queued = false;
             status_.subscriptions_ready = false;
             status_.subscriptions_done = 0;
@@ -1409,7 +1488,8 @@ esp_err_t MqttService::stopClient(const bool publish_offline) noexcept {
 
 esp_err_t MqttService::createClient() noexcept {
     MutexGuard client_lock(client_mutex_);
-    if (!client_lock.locked() || (client_ != nullptr)) {
+    if (!client_lock.locked() || (client_ != nullptr) ||
+        ota_pause_requested_.load(std::memory_order_acquire)) {
         return ESP_ERR_INVALID_STATE;
     }
 

@@ -1567,7 +1567,8 @@ void testFullDiscoveryPayload() noexcept {
     EXPECT_EQ(0U, stats.live);
     EXPECT_EQ(0U, stats.stage_live[0]);
     EXPECT_TRUE(stats.stage_live[1] > 0U);
-    EXPECT_EQ(stats.stage_live[1], stats.stage_live[2]);
+    EXPECT_TRUE(stats.stage_live[2] <= stats.stage_live[1]);
+    EXPECT_TRUE(stats.peak < 8'000U);
     EXPECT_EQ(0U, stats.stage_live[3]);
     EXPECT_TRUE(result.bytes < payload.size());
     std::printf(
